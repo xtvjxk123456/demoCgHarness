@@ -130,6 +130,12 @@ def portability_demo(plan: dict[str, Any], units: float) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # 管道/重定向时 Windows 默认用 GBK，中文会断字；统一成 UTF-8
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, OSError):
+        pass
+
     parser = argparse.ArgumentParser(prog="harness")
     sub = parser.add_subparsers(dest="cmd", required=True)
 

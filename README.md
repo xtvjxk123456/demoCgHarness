@@ -1,79 +1,179 @@
 # 无限之心复刻 · 最小 Agent Harness
 
-把「无限之心 OS」那套做事方式抽出来，做成宿主无关的最小实现：
-**说目标 → 出计划 → 人批准 → 在宿主里逐步执行 → 每步可撤销 → 中途可插话**。
+把「无限之心 OS」的做事方式抽出来做成宿主无关的最小实现：
 
-当前第一个宿主是 **Maya**（进程外循环 + Maya 内 bridge），架构上也已经能接别的宿主——
-换宿主只改 `adapters/`，`harness/` 一行不动（`tests/test_04` 就是这条证据）。
+**说目标 → 出计划 → 人批准 → 在宿主里逐步执行 → 每步可撤销 → 中途可插话**
 
-## 现在能跑什么
+第一个宿主是 Maya，后续会接别的宿主。换宿主只改 `adapters/`，`harness/` 一行不动。
 
-```bash
-# 离线跑通全链路（规则模型，不联网、不花钱）
+---
+
+## 一、先跑起来：三分钟验证
+
+### 0. 环境
+
+- Python **3.10 及以上**（Windows 上 `python --version` 确认）
+- **零第三方依赖**，不需要 pip install
+- 所有命令都在**项目根目录**执行（就是有 `README.md` 和 `run_tests.py` 的那层）
+
+```powershell
+cd C:\code\无限之心复刻
+```
+
+### 1. 跑测试（最先做这个）
+
+```powershell
+python run_tests.py
+```
+
+预期看到结尾是：
+
+```
+Ran 11 tests in 0.0xx s
+
+OK
+
+全部通过：11 / 11
+```
+
+看到 `全部通过` 就说明环境没问题，可以往下走。**如果这一步不过，后面都不用试。**
+
+> 为什么不用 `python -m unittest`：unittest 把结果写到 stderr，PowerShell 会把它当成错误，
+> 刷一屏红色 `NativeCommandError`，即使全过也像挂了。`run_tests.py` 把输出改到 stdout，干净。
+
+### 2. 跑一次完整流程（不打断你）
+
+```powershell
 python -m harness.cli demo --auto
+```
 
-# 带人工批准
+`--auto` 表示跳过人工批准。预期看到：
+
+1. `计划（8 步）` 和 8 条待办
+2. 每步执行时打 `✓`，比如 `✓ building_L (mesh) @(-3, 0, 0)`
+3. `撤销栈深度：7`（8 步里有 1 步是只读的 snapshot，不记账）
+4. 一段 `撤销 3 步…` 的演示，能看到物体真的少掉、又重做回来
+5. 最后 `换宿主验证`，两行对比
+
+### 3. 跑一次带人工批准
+
+```powershell
 python -m harness.cli demo
+```
 
-# 执行到第 1 步后插话「改成 3 个物体」
+它会停在 `批准这个计划吗？[y/N]`。输入 `y` 回车才动手；
+输入别的（或不输入直接回车）就取消，**场景里什么都不会写入**——这就是第 1 条验收标准。
+
+### 4. 看「中途插话」
+
+```powershell
 python -m harness.cli demo --auto --steer-at 1 --steer "改成 3 个物体"
-
-# 验收测试
-python -m unittest discover -s tests -v
 ```
 
-需要真实模型时（OpenAI 兼容接口，地址不写死）：
+执行完第 1 步后会看到 `↳ 中途插话：['改成 3 个物体']`，
+然后计划从 8 步重排成 4 步，最终只有 3 个 mesh。
 
-```bash
-set HARNESS_LLM_BASE_URL=https://api.example.com/v1
-set HARNESS_LLM_API_KEY=sk-...
-set HARNESS_LLM_MODEL=some-model
-python -m harness.cli demo --llm openai
+---
+
+## 二、终端显示不对时
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| 满屏红色 `NativeCommandError` | 直接用了 `python -m unittest` | 改用 `python run_tests.py` |
+| 中文变成 `����` | 终端代码页不是 UTF-8 | 先执行 `chcp 65001`，或在 Windows Terminal 里跑 |
+| `No module named harness` | 不在项目根目录 | `cd C:\code\无限之心复刻` 再跑 |
+| `No module named maya` | 在普通 Python 里跑了 `maya_server.py` | 它只能在 Maya 内部执行，见下一节 |
+
+---
+
+## 三、接 Maya
+
+循环在 Maya **外面**跑，Maya 里只放一个很薄的 bridge。
+
+### 第 1 步：在 Maya 里启动 bridge
+
+打开 Maya → 底部 Script Editor → 切到 **Python** 标签 → 执行：
+
+```python
+exec(open(r"C:\code\无限之心复刻\adapters\maya_server.py", encoding="utf-8").read())
+start_bridge(7002)
 ```
 
-## 接 Maya
+成功会打印 `[infHeart-harness] bridge listening on 127.0.0.1:7002`。
 
-1. 打开 Maya，在 Script Editor（Python 标签）里执行：
+### 第 2 步：先只做一次连通性检查（别直接跑 demo）
 
-   ```python
-   exec(open(r"C:\code\无限之心复刻\adapters\maya_server.py", encoding="utf-8").read())
-   start_bridge(7002)
-   ```
+在**项目根目录**另开一个终端：
 
-2. 另开一个终端：
+```powershell
+python -c "from adapters.maya import MayaHost; print(MayaHost().apply('snapshot', {})[0][:3])"
+```
 
-   ```bash
-   python -m harness.cli demo --adapter maya --port 7002
-   ```
+能看到 Maya 当前场景里的物体（一个列表）就说明链路通了。
+报 `连不上 Maya bridge` 就先回第 1 步确认端口。
 
-3. 先在空场景里跑一次 `snapshot` 确认链路，再跑完整 demo。
+### 第 3 步：跑完整 demo
 
-> `adapters/maya_server.py` 尚未在真 Maya 上验证，所有操作都包了 undo chunk，
-> 出错会原样把异常带回客户端，不会静默失败。
+```powershell
+python -m harness.cli demo --adapter maya --port 7002 --auto
+```
 
-## 结构
+### 第 4 步：确认 Ctrl+Z 也能退
+
+在 Maya 里按 Ctrl+Z，应该能一步步退回 demo 建的东西。
+（Agent 自己的撤销栈和 Maya 的 undo 是两层，都在维护。）
+
+> ⚠️ `adapters/maya_server.py` 还没有在真 Maya 上验证过。
+> 建议第一次在**空场景**里跑，确认没破坏你的工程再继续。
+
+---
+
+## 四、目录结构
 
 ```
-harness/           宿主无关（这块是可复用的「思路」）
-  model.py         Node / Step / Plan
-  ops.py           动作空间：8 个原子操作 + 是否写操作
+harness/           宿主无关的部分（要复用的「思路」都在这）
+  model.py         Node / Step / Plan 三个数据类
+  ops.py           动作空间：8 个原子操作，定义每个操作是否写场景
   adapter.py       宿主契约：apply(op, args) -> (结果, 逆操作)
-  registry.py      能力协商 + 工具注册 + 记账（写操作自动进撤销栈）
-  undo.py          逆操作栈（undo/redo）
-  policy.py        权限闸门（auto / approve_writes / approve_each）
+  registry.py      能力协商 + 工具注册 + 写操作自动记账进撤销栈
+  undo.py          逆操作栈（undo / redo）
+  policy.py        权限闸门：auto / approve_writes / approve_each
   skills.py        渐进式加载的 SKILL.md
   loop.py          计划 → 批准 → 执行 → 观察；失败可修复、可插话
   llm.py           模型接口 + 离线规则模型 + OpenAI 兼容实现
   cli.py           命令行演示
-adapters/          换这里就换宿主
-  fake.py          内存场景（测试与跨宿主对照）
-  maya.py          Maya 客户端
-  maya_server.py   Maya 内 bridge（主线程执行 + undo chunk）
-skills/            领域知识（可开关）
-tests/             8 条验收测试
+
+adapters/          换宿主只动这里
+  fake.py          内存场景，测试和跨宿主对照用
+  maya.py          Maya 客户端（只负责传输）
+  maya_server.py   Maya 内部 bridge（主线程执行 + undo chunk）
+
+skills/            领域知识，可开关
+  scene-health-check/SKILL.md
+  batch-place/SKILL.md
+
+tests/             11 个测试
+run_tests.py       测试入口（绕开 PowerShell 的红字问题）
 ```
 
-## 验收对照
+---
+
+## 五、改代码之前先看这个
+
+**新增一个原子操作**要改 4 个地方，顺序不能乱：
+
+1. `harness/ops.py` 加一条 `ToolSpec`
+2. `adapters/fake.py` 实现 `_op_<name>`（它是语义的参考实现）
+3. `adapters/maya_server.py` 实现同名操作
+4. `tests/` 补一条「执行一次 + 撤销一次」的测试
+
+跑 `python run_tests.py` 全绿再提交。完整规则见 `AGENTS.md`，
+其中两条已经被 `tests/test_boundaries.py` 变成会失败的检查：
+harness 不许 import 宿主 SDK、harness 只许用标准库。
+
+---
+
+## 六、验收标准与对应测试
 
 | 标准 | 测试 |
 |---|---|
@@ -83,34 +183,46 @@ tests/             8 条验收测试
 | 换宿主只换 adapter | `test_04` |
 | Skill 可加载、可关闭 | `test_05` |
 | 计划里有不存在的工具不会崩 | `test_06` |
+| harness 不碰宿主 SDK / 不用第三方库 | `test_boundaries` |
 
-## 几个刻意的设计选择
+---
 
-**动作空间是语义化的，不是 API 的镜像。** 只有 8 个操作（create/delete/transform/material/parent/duplicate/inspect/snapshot），
-且 `id` 字段同时接受 id 和唯一名称——因为模型天然按名字思考。
+## 七、为什么这么设计
 
-**单位在边界统一成米。** Maya 内部是厘米，Blender 是米；adapter 负责换算，
-harness 和模型永远只谈米。这是「换宿主」真正成立的地方，不是改个类名。
+**动作空间是语义化的，不是 API 的镜像。**
+只有 8 个操作，`id` 字段同时接受 id 和唯一名称——因为模型按名字思考，
+「给售货机上材质」比 `setAttr shadingEngine1.surfaceShader` 更像人话。
 
-**撤销是两层。** 宿主 undo 只回滚场景；harness 自己的逆操作栈才是 Agent 状态的真相，
-所以换宿主后撤销行为一致。Maya bridge 额外给每个操作包 undo chunk，让用户按 Ctrl+Z 也能退。
+**单位在边界统一成米。**
+Maya 内部是厘米、Blender 是米；换算只发生在 adapter 里。
+demo 最后两行就是证据：同一份计划，`units_per_meter=1` 时内部存 `-3`，
+`=100` 时内部存 `-300`，而对外永远报 `-3 米`。
 
-**先计划、再批准、后执行。** 不给模型自由循环，是为了让人能审、能拦、能插话。
-`--steer-at` 演示的就是执行中途改主意：它只能改「剩下的步骤」，已经建好的东西要改就得显式删除。
+**撤销是两层。**
+宿主 undo 只回滚场景；harness 自己的逆操作栈才是 Agent 状态的真相，
+所以换宿主后撤销行为一致。
 
-**框架推迟引入。** 现在这套是裸 Python，为了验证动作空间和撤销语义；
+**先计划、再批准、后执行。**
+不给模型自由循环，是为了让人能审、能拦、能插话。
+
+**框架推迟引入。**
+现在是裸 Python，为的是先验证动作空间和撤销语义。
 跑顺之后再换 LangGraph 之类只花半天，而且换得有理有据。
 
-## 已知限制
+---
 
-- 插话只影响剩余步骤，不会自动回滚已完成的动作（那是显式 delete 的职责）。
-- 删除后的重做暂不完整（`restore` 的逆操作没有回填到 redo 栈）。
-- Maya 的 `material` 只能恢复「原有材质」，无法恢复「原本没有材质」。
-- 真实模型接入只做了计划生成，没有做逐工具调用的流式 ReAct。
+## 八、已知限制（不是 bug）
 
-## 下一步
+- 插话只影响**剩余步骤**；已经建好的东西要改，得显式删除。
+- 删除后的重做未完整实现（`restore` 没有回填逆操作）。
+- Maya 的 `material` 无法恢复「原本没有材质」的状态。
+- 计划是一次性生成的，还没有逐工具调用的 ReAct 循环。
+
+---
+
+## 九、下一步
 
 1. 在真 Maya 上跑通 create → undo → snapshot。
-2. 把「逐工具调用」补上：让模型看到每步结果再决定下一步，而不是一次性出完计划。
-3. 加视口内面板（PySide6）做瘦客户端，循环仍留在进程外。
-4. 第二个宿主（Blender 或 Fusion/UE），用 `test_04` 的方式验证边界没漏。
+2. 补逐工具调用：让模型看到每步结果再决定下一步。
+3. 加 PySide6 面板做瘦客户端，循环仍留在进程外。
+4. 接第二个宿主（Blender / UE），用 `test_04` 验证边界没漏。
