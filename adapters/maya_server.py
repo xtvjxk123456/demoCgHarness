@@ -28,6 +28,9 @@ UNITS_PER_METER = 100.0  # Maya 默认厘米
 
 _DEFAULT_SHADING_GROUPS = {"initialShadingGroup", "initialParticleSE"}
 
+# 软删除的隐藏回收站。放这里是为了让 delete 可逆，又不丢几何/历史/连接。
+TRASH_GROUP = "__harness_trash__"
+
 _stop = threading.Event()
 _server: socket.socket | None = None
 
@@ -56,10 +59,34 @@ def _short_name(node: str) -> str:
     return node.rsplit("|", 1)[-1]
 
 
-def _resolve(ref: str) -> str:
+def _is_trashed(long_name: str) -> bool:
+    return TRASH_GROUP in long_name.strip("|").split("|")
+
+
+def _is_startup_camera(node: str) -> bool:
+    # persp/front/side/top 是 Maya 自带的，不该出现在场景摘要里
+    for shape in _shapes(node):
+        if cmds.nodeType(shape) == "camera" and cmds.camera(shape, q=True, startupCamera=True):
+            return True
+    return False
+
+
+def _ensure_trash() -> str:
+    if not cmds.objExists(TRASH_GROUP):
+        node = cmds.group(empty=True, name=TRASH_GROUP, world=True)
+        cmds.setAttr(f"{node}.visibility", 0)
+    return _long_name(TRASH_GROUP)
+
+
+def _resolve(ref: str, allow_trash: bool = False) -> str:
     if not ref:
         raise ValueError("空的物体引用")
     found = cmds.ls(ref, long=True) or []
+    if not allow_trash:
+        visible = [n for n in found if not _is_trashed(n)]
+        if not visible and found:
+            raise ValueError(f"物体已删除（在回收站里）: {ref}")
+        found = visible
     if len(found) == 1:
         return found[0]
     if len(found) > 1:
@@ -67,10 +94,15 @@ def _resolve(ref: str) -> str:
         if len(exact) == 1:
             return exact[0]
         raise ValueError(f"引用不唯一，请用完整路径: {ref} -> {found[:5]}")
-    matches = [n for n in (cmds.ls(type="transform", long=True) or []) if _short_name(n) == ref]
+    transforms = cmds.ls(type="transform", long=True) or []
+    matches = [
+        n for n in transforms if _short_name(n) == ref and (allow_trash or not _is_trashed(n))
+    ]
     if len(matches) == 1:
         return matches[0]
     if not matches:
+        if any(_short_name(n) == ref for n in transforms):
+            raise ValueError(f"物体已删除（在回收站里）: {ref}")
         raise ValueError(f"找不到物体: {ref}")
     raise ValueError(f"名字不唯一，请用完整路径: {ref}")
 
@@ -129,16 +161,6 @@ def _node(node: str) -> dict[str, Any]:
     }
 
 
-def _capture(node: str) -> dict[str, Any]:
-    """给「撤销删除」用的完整快照。父级用名字记录，重建后按名字重新挂。"""
-    data = _node(node)
-    parent = data.pop("parent")
-    data.pop("id")
-    data.pop("attrs", None)  # 目前恒为空，且 _op_create 不接受这个参数
-    data["parent_name"] = _short_name(parent) if parent else None
-    return data
-
-
 # --------------------------------------------------------------------------- #
 # ops
 # --------------------------------------------------------------------------- #
@@ -152,7 +174,6 @@ def _op_create(
     scale: list[float] | None = None,
     parent: str | None = None,
     material: str | None = None,
-    id: str | None = None,  # 协议占位：Maya 无法指定节点路径，只按 name 重建
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     if kind == "mesh":
         node = cmds.polyCube(name=name or "pCube#", ch=False)[0]
@@ -182,29 +203,31 @@ def _op_create(
 
 
 def _op_delete(id: str) -> tuple[None, dict[str, Any] | None]:
+    """软删除：移进隐藏回收站，保留原节点（几何/历史/连接都不动）。"""
     node = _resolve(id)
-    descendants = cmds.listRelatives(node, allDescendents=True, fullPath=True) or []
-    # 只快照 transform：shape 不能 xform，也无法用 _op_create 重建。
-    # 按路径深度排序，保证父级先于子级重建。
-    transforms = [n for n in descendants if cmds.nodeType(n) in ("transform", "joint")]
-    subtree = [node] + sorted(transforms, key=lambda n: n.count("|"))
-    restore = [_capture(n) for n in subtree]  # 父在前、子在后
-    cmds.delete(node)
-    return None, {"op": "restore", "args": {"nodes": restore}}
+    if _is_startup_camera(node):
+        raise ValueError("不能删除 Maya 的启动相机")
+    before = (cmds.listRelatives(node, parent=True, fullPath=True) or [None])[0]
+    moved = cmds.parent(node, _ensure_trash(), absolute=True)[0]
+    moved = _long_name(moved)
+    return None, {"op": "restore", "args": {"id": moved, "parent": before}}
 
 
-def _op_restore(nodes: list[dict[str, Any]]) -> tuple[None, None]:
-    created: list[tuple[str, str | None]] = []
-    for item in nodes:
-        data = dict(item)
-        parent_name = data.pop("parent_name", None)
-        name = data.pop("name")
-        node, _ = _op_create(name=name, **data)
-        created.append((node["id"], parent_name))
-    for node_id, parent_name in created:
-        if parent_name and cmds.objExists(parent_name):
-            cmds.parent(node_id, parent_name)
-    return None, None
+def _op_restore(id: str, parent: str | None = None) -> tuple[None, dict[str, Any]]:
+    """内部逆操作：把回收站里的节点移回原父级（或世界）。不作为工具暴露。"""
+    node = _resolve(id, allow_trash=True)
+    target = None
+    if parent:
+        try:
+            target = _resolve(parent)
+        except ValueError:
+            target = None  # 原父级已被删/在回收站里，退回世界
+    if target:
+        moved = cmds.parent(node, target, absolute=True)[0]
+    else:
+        moved = cmds.parent(node, world=True)[0]
+    moved = _long_name(moved)
+    return None, {"op": "delete", "args": {"id": moved}}
 
 
 def _op_transform(
@@ -262,6 +285,8 @@ def _op_inspect(id: str) -> tuple[dict[str, Any], None]:
 def _op_snapshot(kind: str | None = None, limit: int = 500) -> tuple[list[dict[str, Any]], None]:
     nodes: list[dict[str, Any]] = []
     for name in cmds.ls(type="transform", long=True) or []:
+        if _is_trashed(name) or _is_startup_camera(name):
+            continue
         data = _node(name)
         if kind and data["kind"] != kind:
             continue
@@ -367,17 +392,38 @@ def run_selftest(cleanup: bool = True) -> bool:
         nodes, _ = call("snapshot", {})
         names = {n["name"] for n in nodes}
         assert {"st_cube", "st_group", "st_cube_copy"} <= names, f"场景里只有 {sorted(names)}"
+        assert not ({"persp", "front", "side", "top"} & names), f"启动相机混进快照: {sorted(names)}"
+        assert TRASH_GROUP not in names, f"回收站混进快照: {sorted(names)}"
 
     def delete_and_restore() -> None:
+        def snapshot_names() -> set[str]:
+            nodes, _ = call("snapshot", {})
+            return {n["name"] for n in nodes}
+
         _dispatch("delete", {"id": "st_cube_copy"})
-        assert not cmds.objExists("st_cube_copy"), "删除没生效"
+        assert "st_cube_copy" not in snapshot_names(), "删除后快照里还能看到"
+        try:
+            _resolve("st_cube_copy")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("已删除的物体还能被解析")
+
         _, inverse = call("delete", {"id": "st_group"})
-        assert not cmds.objExists("st_group"), "删除 group 没生效"
-        _dispatch(inverse["op"], inverse["args"])  # 走 restore 逆操作
-        assert cmds.objExists("st_group"), "restore 没把 group 恢复"
-        assert cmds.objExists("st_cube"), "restore 没把子物体恢复"
+        assert "st_group" not in snapshot_names(), "删除 group 没生效"
+        payload = _dispatch(inverse["op"], inverse["args"])  # restore 逆操作
+        assert "st_group" in snapshot_names(), "restore 没把 group 恢复"
+        assert "st_cube" in snapshot_names(), "restore 没把子物体恢复"
         parent = cmds.listRelatives("st_cube", parent=True) or []
         assert parent and parent[0] == "st_group", f"父子关系没恢复，现在是 {parent}"
+
+        # redo：restore 返回的 delete 逆操作应该能再删一次，然后再撤销
+        redo = payload["inverse"]
+        assert redo and redo["op"] == "delete", f"restore 没给出可重做的逆操作: {redo}"
+        payload2 = _dispatch(redo["op"], redo["args"])
+        assert "st_group" not in snapshot_names(), "redo 没把 group 收回回收站"
+        _dispatch(payload2["inverse"]["op"], payload2["inverse"]["args"])
+        assert "st_group" in snapshot_names(), "再次撤销没把 group 恢复"
 
     def undo_chunk_works() -> None:
         _dispatch("create", {"kind": "mesh", "name": "st_undo"})
@@ -489,7 +535,16 @@ def _serve(port: int) -> None:
 
 
 def start_bridge(port: int = 7002) -> None:
-    """在本机后台线程启动 bridge。"""
+    """在本机后台线程启动 bridge。
+
+    只能在有 GUI 的 Maya 里用：批处理模式没有主线程事件循环，
+    executeInMainThreadWithResult 不会返回，请求会永远挂住。
+    """
+    if cmds.about(batch=True):
+        raise RuntimeError(
+            "start_bridge 只能在有 GUI 的 Maya 里运行；"
+            "mayapy/批处理模式没有主线程事件循环，请求会挂住。"
+        )
     _stop.clear()
     threading.Thread(target=_serve, args=(port,), daemon=True).start()
 

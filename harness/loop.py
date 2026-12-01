@@ -11,7 +11,7 @@ from typing import Any, Callable
 
 from .adapter import HostAdapter
 from .llm import LLM
-from .model import Plan, Step
+from .model import Observation, Plan, Step
 from .policy import Policy
 from .registry import ToolRegistry
 from .skills import SkillSet
@@ -163,6 +163,92 @@ class AgentLoop:
 
         self.emit("done", {"steps": len(results), "undo_depth": self.undo.depth})
         return RunResult(plan=plan, steps=results)
+
+    # ---------------------------------------------------------------- #
+
+    def run_react(
+        self,
+        goal: str,
+        *,
+        approve: Approve | None = None,
+        confirm: Confirm | None = None,
+        steer: Steer | None = None,
+    ) -> RunResult:
+        """逐工具 ReAct：每一步都带着历史结果问模型「下一步做什么」。
+
+        计划仍然先批准；批准后模型可以在目标内根据观察调整下一步。
+        """
+        self.emit("goal", {"goal": goal})
+        plan = self.llm.plan(
+            goal=goal,
+            tools=self.registry.specs(),
+            skills=self.skills.catalog() if self.skills else [],
+            scene=self.scene_summary(),
+        )
+        self.emit("plan", plan.to_dict())
+
+        if self.policy.needs_plan_approval() and not (approve and approve(plan)):
+            self.emit("cancelled", {"reason": "计划未获批准，未写入任何东西"})
+            return RunResult(plan=plan, cancelled=True, stopped_reason="plan_declined")
+
+        history: list[Observation] = []
+        results: list[StepResult] = []
+        feedback: list[str] = []
+        executed = 0
+        stopped_reason = ""
+
+        while True:
+            if executed >= self.policy.max_steps:
+                stopped_reason = "max_steps"
+                break
+
+            pending = steer() if steer else []
+            if pending:
+                self.emit("steer", {"feedback": pending})
+                feedback.extend(pending)
+
+            step = self.llm.next_action(
+                goal=goal,
+                plan=plan,
+                history=history,
+                feedback=feedback,
+                scene=self.scene_summary(),
+                tools=self.registry.specs(),
+            )
+            if step is None:
+                break
+
+            spec = self.registry.get(step.tool)
+            if spec is None:
+                error = f"未知工具 {step.tool}"
+                self.emit("step_error", {"index": executed, "error": error})
+                results.append(StepResult(step=step, ok=False, error=error))
+                history.append(Observation(step=step, ok=False, error=error))
+                executed += 1
+                continue
+
+            if self.policy.needs_step_approval(spec) and confirm is not None and not confirm(step):
+                self.emit("cancelled", {"reason": f"驳回步骤: {step.title}"})
+                return RunResult(
+                    plan=plan, steps=results, cancelled=True, stopped_reason="step_declined"
+                )
+
+            self.emit("step_start", {"index": executed, "step": step.to_dict()})
+            try:
+                value = self.registry.call(step.tool, dict(step.args))
+            except Exception as exc:  # 单步失败交给模型看错误再决定
+                error = f"{type(exc).__name__}: {exc}"
+                self.emit("step_error", {"index": executed, "error": error})
+                results.append(StepResult(step=step, ok=False, error=error))
+                history.append(Observation(step=step, ok=False, error=error))
+            else:
+                self.emit("step_done", {"index": executed, "result": _brief(value)})
+                results.append(StepResult(step=step, ok=True, result=value))
+                history.append(Observation(step=step, ok=True, result=value))
+            executed += 1
+
+        self.emit("done", {"steps": len(results), "undo_depth": self.undo.depth})
+        return RunResult(plan=plan, steps=results, stopped_reason=stopped_reason)
 
 
 def _brief(value: Any, limit: int = 120) -> Any:

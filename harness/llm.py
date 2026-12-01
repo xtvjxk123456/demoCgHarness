@@ -13,7 +13,7 @@ import urllib.error
 import urllib.request
 from typing import Any, Protocol
 
-from .model import Plan, Step
+from .model import Observation, Plan, Step
 from .ops import ToolSpec
 
 
@@ -44,6 +44,17 @@ class LLM(Protocol):
         error: str,
         scene: str,
     ) -> Plan: ...
+
+    def next_action(
+        self,
+        *,
+        goal: str,
+        plan: Plan,
+        history: list[Observation],
+        feedback: list[str],
+        scene: str,
+        tools: list[ToolSpec],
+    ) -> Step | None: ...
 
 
 # --------------------------------------------------------------------------- #
@@ -111,6 +122,22 @@ class ScriptedLLM:
     def repair(self, *, plan: Plan, step: Step, error: str, scene: str) -> Plan:
         return Plan(goal=plan.goal, steps=[], rationale=f"步骤失败（{error}），规则模型不自动重试。")
 
+    def next_action(
+        self,
+        *,
+        goal: str,
+        plan: Plan,
+        history: list[Observation],
+        feedback: list[str],
+        scene: str,
+        tools: list[ToolSpec],
+    ) -> Step | None:
+        """规则模型：严格按批准的计划顺序走，走完就停。"""
+        index = len(history)
+        if index >= len(plan.steps):
+            return None
+        return plan.steps[index]
+
 
 def _extract_count(text: str) -> int | None:
     match = re.search(r"(\d+)\s*个", text)
@@ -131,6 +158,19 @@ _PLAN_PROMPT = """你是一个 3D 场景 Agent 的规划器。
 - 新建物体时给它一个有语义的 name；后续步骤可以用 name 引用该物体（不必知道 id）。
 - 坐标单位是米，Y 轴向上。
 - 步骤要少而明确，做得到的才写进去。"""
+
+
+_REACT_PROMPT = """你是一个 3D 场景 Agent 的执行器。
+已批准的计划、已执行的步骤和当前场景都会给你。
+每次只输出一个 JSON 动作：
+{"title": "这一步做什么", "tool": "工具名", "args": {...}, "expect": "做完能看到什么"}
+如果计划已经完成或无法继续，输出 {"done": true}。
+
+规则：
+- 只能用给定的工具，args 必须符合工具参数定义。
+- 坐标单位是米，Y 轴向上。
+- 先看历史里上一步的结果再决定下一步；失败可以换参数或换工具。
+- 不要重复已经成功的步骤。"""
 
 
 class OpenAICompatLLM:
@@ -179,6 +219,31 @@ class OpenAICompatLLM:
         )
         data = self._chat(_PLAN_PROMPT, user)
         return _parse_plan(data, plan.goal)
+
+    def next_action(
+        self,
+        *,
+        goal: str,
+        plan: Plan,
+        history: list[Observation],
+        feedback: list[str],
+        scene: str,
+        tools: list[ToolSpec],
+    ) -> Step | None:
+        tool_doc = "\n".join(
+            f"- {t.name}: {t.summary} 参数={json.dumps(t.schema, ensure_ascii=False)}" for t in tools
+        )
+        user = (
+            f"可用工具：\n{tool_doc}\n\n"
+            f"已批准的计划：{json.dumps(plan.to_dict(), ensure_ascii=False)}\n"
+            f"已执行：{json.dumps([o.to_dict() for o in history], ensure_ascii=False)}\n"
+            f"用户插话：{chr(10).join(feedback) or '（无）'}\n"
+            f"当前场景：\n{scene or '（空场景）'}\n\n用户目标：{goal}"
+        )
+        data = self._chat(_REACT_PROMPT, user)
+        if data.get("done") or not data.get("tool"):
+            return None
+        return Step.from_dict(data)
 
     def _chat(self, system: str, user: str) -> dict[str, Any]:
         payload = {

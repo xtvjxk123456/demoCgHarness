@@ -75,6 +75,26 @@ class Step:
         )
 
 
+@dataclass(frozen=True)
+class Observation:
+    """一次执行结果，喂回模型决定下一步（ReAct）。"""
+
+    step: Step
+    ok: bool
+    result: Any = None
+    error: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "title": self.step.title,
+            "tool": self.step.tool,
+            "args": dict(self.step.args),
+            "ok": self.ok,
+            "result": self.result,
+            "error": self.error,
+        }
+
+
 @dataclass
 class Plan:
     goal: str

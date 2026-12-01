@@ -29,11 +29,11 @@ python run_tests.py
 预期看到结尾是：
 
 ```
-Ran 11 tests in 0.0xx s
+Ran 21 tests in 0.0xx s
 
 OK
 
-全部通过：11 / 11
+全部通过：21 / 21
 ```
 
 看到 `全部通过` 就说明环境没问题，可以往下走。**如果这一步不过，后面都不用试。**
@@ -52,7 +52,7 @@ python -m harness.cli demo --auto
 1. `计划（8 步）` 和 8 条待办
 2. 每步执行时打 `✓`，比如 `✓ building_L (mesh) @(-3, 0, 0)`
 3. `撤销栈深度：7`（8 步里有 1 步是只读的 snapshot，不记账）
-4. 一段 `撤销 3 步…` 的演示，能看到物体真的少掉、又重做回来
+4. 一段 `撤销 3 步…` 的演示（material 会先占一条，随后少掉 2 个物体），再重做回来
 5. 最后 `换宿主验证`，两行对比
 
 ### 3. 跑一次带人工批准
@@ -72,6 +72,16 @@ python -m harness.cli demo --auto --steer-at 1 --steer "改成 3 个物体"
 
 执行完第 1 步后会看到 `↳ 中途插话：['改成 3 个物体']`，
 然后计划从 8 步重排成 4 步，最终只有 3 个 mesh。
+
+### 5. 看逐工具 ReAct
+
+```powershell
+python -m harness.cli demo --auto --mode react
+```
+
+`--mode react` 会一步一步问模型「下一步做什么」，每步都能看到上一步的真实结果。
+离线规则模型只是按计划顺序走；要看真正的自适应，需要 `--llm openai` 接真实模型。
+插话在 ReAct 模式下会作为反馈传给模型，而不是重排整份计划。
 
 ---
 
@@ -145,7 +155,8 @@ python -m harness.cli demo --adapter maya --port 7002 --auto
 （Agent 自己的撤销栈和 Maya 的 undo 是两层，都在维护。）
 
 > ✅ 已在 Maya 2022 上验证：自检 8/8、bridge + `demo --auto` 8 步、
-> harness 撤销/重做全部通过。第一次跑仍建议用空场景，方便观察每一步结果。
+> harness 撤销/重做全部通过。`delete` 现在是软删除，物体移进隐藏回收站，
+> 撤销后仍是同一个节点。第一次跑仍建议用空场景，方便观察每一步结果。
 
 ---
 
@@ -153,15 +164,15 @@ python -m harness.cli demo --adapter maya --port 7002 --auto
 
 ```
 harness/           宿主无关的部分（要复用的「思路」都在这）
-  model.py         Node / Step / Plan 三个数据类
+  model.py         Node / Step / Plan / Observation 四个数据类
   ops.py           动作空间：8 个原子操作，定义每个操作是否写场景
   adapter.py       宿主契约：apply(op, args) -> (结果, 逆操作)
   registry.py      能力协商 + 工具注册 + 写操作自动记账进撤销栈
   undo.py          逆操作栈（undo / redo）
   policy.py        权限闸门：auto / approve_writes / approve_each
   skills.py        渐进式加载的 SKILL.md
-  loop.py          计划 → 批准 → 执行 → 观察；失败可修复、可插话
-  llm.py           模型接口 + 离线规则模型 + OpenAI 兼容实现
+  loop.py          计划/ReAct → 批准 → 执行 → 观察；失败可修复、可插话
+  llm.py           模型接口 + 离线规则模型 + OpenAI 兼容实现（plan / next_action）
   cli.py           命令行演示
 
 adapters/          换宿主只动这里
@@ -173,7 +184,7 @@ skills/            领域知识，可开关
   scene-health-check/SKILL.md
   batch-place/SKILL.md
 
-tests/             11 个测试
+tests/             21 个测试
 run_tests.py       测试入口（绕开 PowerShell 的红字问题）
 ```
 
@@ -198,12 +209,15 @@ harness 不许 import 宿主 SDK、harness 只许用标准库。
 
 | 标准 | 测试 |
 |---|---|
-| 未批准前不写任何东西 | `test_01` |
-| 每步可撤销、可重做 | `test_02` |
-| 中途插话能改变后续执行 | `test_03` |
+| 未批准前不写任何东西 | `test_01` / `test_12` |
+| 每步可撤销、可重做 | `test_02` / `test_09` |
+| 中途插话能改变后续执行 | `test_03` / `test_14` |
 | 换宿主只换 adapter | `test_04` |
 | Skill 可加载、可关闭 | `test_05` |
-| 计划里有不存在的工具不会崩 | `test_06` |
+| 计划里有不存在的工具不会崩 | `test_06` / `test_11` |
+| ReAct 能看到结果再决定下一步 | `test_10` |
+| ReAct 有步数上限 | `test_13` |
+| Maya 传输协议不依赖 Maya | `test_maya_transport` |
 | harness 不碰宿主 SDK / 不用第三方库 | `test_boundaries` |
 
 ---
@@ -224,7 +238,8 @@ demo 最后两行就是证据：同一份计划，`units_per_meter=1` 时内部�
 所以换宿主后撤销行为一致。
 
 **先计划、再批准、后执行。**
-不给模型自由循环，是为了让人能审、能拦、能插话。
+默认 `plan` 模式不给模型自由循环，是为了让人能审、能拦、能插话。
+需要逐工具观察时显式开 `--mode react`，计划仍然先批准，模型只在目标内调整下一步。
 
 **框架推迟引入。**
 现在是裸 Python，为的是先验证动作空间和撤销语义。
@@ -235,17 +250,18 @@ demo 最后两行就是证据：同一份计划，`units_per_meter=1` 时内部�
 ## 八、已知限制（不是 bug）
 
 - 插话只影响**剩余步骤**；已经建好的东西要改，得显式删除。
-- 删除后的重做未完整实现（`restore` 没有回填逆操作）。
+  在 `plan` 模式下会重排剩余计划；在 `react` 模式下会作为反馈传给模型的下一步。
 - Maya 的 `material` 无法恢复「原本没有材质」的状态。
-- Maya 的 `delete` 逆操作按节点类型重建物体（mesh → 默认立方体，light → pointLight），
-  只保留名字、层级、变换和材质，不保留原始几何与灯光参数。
-- 计划是一次性生成的，还没有逐工具调用的 ReAct 循环。
+- Maya 的 `delete` 是软删除：物体移进隐藏组 `__harness_trash__`，不释放内存和文件体积；
+  撤销会移回原处。回收站里的名字仍被占用，重新创建同名物体会得到 `name1`；
+  需要真正清理时手动删除该隐藏组，对应撤销会失效。
+- 默认 `plan` 模式仍是一次性计划；需要逐工具观察和调整时用 `--mode react`。
 
 ---
 
 ## 九、下一步
 
 1. ~~在真 Maya 上跑通 create → undo → snapshot。~~（已在 Maya 2022 上完成）
-2. 补逐工具调用：让模型看到每步结果再决定下一步。
+2. ~~补逐工具调用：让模型看到每步结果再决定下一步。~~（已加 `--mode react`）
 3. 加 PySide6 面板做瘦客户端，循环仍留在进程外。
-4. 接第二个宿主（Blender / UE），用 `test_04` 验证边界没漏。
+4. 接第二个宿主（Houdini / Blender / UE），用 `test_04` 验证边界没漏。

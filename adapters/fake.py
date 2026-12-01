@@ -23,6 +23,7 @@ class FakeHost:
         self.units_per_meter = float(units_per_meter)
         self.label = label
         self._nodes: dict[str, Node] = {}
+        self._trash: set[str] = set()
         self._seq = 0
 
     # ------------------------------------------------------------ #
@@ -52,14 +53,23 @@ class FakeHost:
         data["rotate"] = self._out(node.rotate)
         return data
 
-    def _resolve(self, ref: str) -> Node:
+    def _resolve(self, ref: str, allow_trash: bool = False) -> Node:
         """id 或唯一 name 都能定位，和 LLM 的心智模型一致。"""
         if ref in self._nodes:
-            return self._nodes[ref]
-        matches = [n for n in self._nodes.values() if n.name == ref]
+            node = self._nodes[ref]
+            if not allow_trash and node.id in self._trash:
+                raise AdapterError(f"物体已删除（在回收站里）: {ref}")
+            return node
+        matches = [
+            n
+            for n in self._nodes.values()
+            if n.name == ref and (allow_trash or n.id not in self._trash)
+        ]
         if len(matches) == 1:
             return matches[0]
         if not matches:
+            if any(n.name == ref for n in self._nodes.values()):
+                raise AdapterError(f"物体已删除（在回收站里）: {ref}")
             raise AdapterError(f"找不到物体: {ref}")
         raise AdapterError(f"名字不唯一，请用 id: {ref}")
 
@@ -88,11 +98,8 @@ class FakeHost:
         rotate: list[float] | None = None,
         scale: list[float] | None = None,
         parent: str | None = None,
-        id: str | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
-        node_id = id or self._new_id()
-        if id is not None:
-            self._nodes.pop(node_id, None)  # 撤销删除时允许覆盖
+        node_id = self._new_id()
         parent_id = self._resolve(parent).id if parent else None
         node = Node(
             id=node_id,
@@ -107,29 +114,18 @@ class FakeHost:
         return self._emit(node), {"op": "delete", "args": {"id": node_id}}
 
     def _op_delete(self, id: str) -> tuple[None, dict[str, Any]]:
+        """软删除：节点和子级留在内存里，只是进回收站。"""
         node = self._resolve(id)
-        doomed = self._collect_subtree(node.id)
-        restore = [
-            {
-                "kind": self._nodes[nid].kind,
-                "name": self._nodes[nid].name,
-                "translate": self._out(self._nodes[nid].translate),
-                "rotate": self._out(self._nodes[nid].rotate),
-                "scale": list(self._nodes[nid].scale),
-                "parent": self._nodes[nid].parent,
-                "id": nid,
-            }
-            for nid in doomed
-        ]
-        for nid in doomed:
-            self._nodes.pop(nid, None)
-        return None, {"op": "restore", "args": {"nodes": restore}}
+        for nid in self._collect_subtree(node.id):
+            self._trash.add(nid)
+        return None, {"op": "restore", "args": {"id": node.id}}
 
-    def _op_restore(self, nodes: list[dict[str, Any]]) -> tuple[None, None]:
-        """内部逆操作：按父→子顺序重建。不作为工具暴露。"""
-        for item in nodes:
-            self._op_create(**item)
-        return None, None
+    def _op_restore(self, id: str) -> tuple[None, dict[str, Any]]:
+        """内部逆操作：把回收站里的子树移回场景。不作为工具暴露。"""
+        node = self._resolve(id, allow_trash=True)
+        for nid in self._collect_subtree(node.id):
+            self._trash.discard(nid)
+        return None, {"op": "delete", "args": {"id": node.id}}
 
     def _collect_subtree(self, root_id: str) -> list[str]:
         order = [root_id]
@@ -200,6 +196,10 @@ class FakeHost:
     def _op_snapshot(
         self, kind: str | None = None, limit: int = 500
     ) -> tuple[list[dict[str, Any]], None]:
-        nodes = [n for n in self._nodes.values() if kind is None or n.kind == kind]
+        nodes = [
+            n
+            for n in self._nodes.values()
+            if n.id not in self._trash and (kind is None or n.kind == kind)
+        ]
         nodes.sort(key=lambda n: n.id)
         return [self._emit(n) for n in nodes[:limit]], None

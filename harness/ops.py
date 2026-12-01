@@ -57,7 +57,7 @@ OPS: dict[str, ToolSpec] = {
     ),
     "delete": ToolSpec(
         name="delete",
-        summary="删除一个物体及其子物体。",
+        summary="删除一个物体及其子物体；实现为软删除，撤销时放回原处。",
         mutating=True,
         schema={
             "type": "object",

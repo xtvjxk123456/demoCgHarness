@@ -86,7 +86,10 @@ def run_once(args, adapter) -> tuple[int, AgentLoop, RunResult]:
         return []
 
     loop = build_loop(adapter, args, emit)
-    result = loop.run(args.goal, approve=approve, steer=steer)
+    if getattr(args, "mode", "plan") == "react":
+        result = loop.run_react(args.goal, approve=approve, steer=steer)
+    else:
+        result = loop.run(args.goal, approve=approve, steer=steer)
 
     print("\n执行结果：")
     for i, item in enumerate(result.steps, 1):
@@ -144,6 +147,12 @@ def main(argv: list[str] | None = None) -> int:
     demo.add_argument("--adapter", default="fake", choices=["fake", "fake-cm", "maya"])
     demo.add_argument("--port", type=int, default=7002)
     demo.add_argument("--llm", default="scripted", choices=["scripted", "openai"])
+    demo.add_argument(
+        "--mode",
+        default="plan",
+        choices=["plan", "react"],
+        help="plan=按批准的计划执行；react=每步看结果再决定下一步",
+    )
     demo.add_argument("--skills", default="skills")
     demo.add_argument("--auto", action="store_true", help="跳过计划批准")
     demo.add_argument("--steer-at", type=int, default=0, help="执行到第 N 步后插话")
@@ -160,8 +169,10 @@ def main(argv: list[str] | None = None) -> int:
 
     code, loop, plan = run_once(args, adapter)
 
-    if not args.no_undo_demo and args.adapter in ("fake", "fake-cm"):
+    if not args.no_undo_demo and args.adapter in ("fake", "fake-cm", "maya"):
         undo_demo(loop, depth=3)
+
+    if not args.no_undo_demo and args.adapter in ("fake", "fake-cm"):
         print("\n换宿主验证（同一份计划、同一份 harness，只换 adapter 的单位系数）：")
         portability_demo(plan, 1.0)
         portability_demo(plan, 100.0)

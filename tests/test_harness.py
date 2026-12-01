@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 
 from adapters.fake import FakeHost
+from harness.adapter import AdapterError
 from harness.llm import ScriptedLLM
 from harness.loop import AgentLoop
 from harness.model import Plan, Step
@@ -38,6 +39,25 @@ def fixed_plan(n: int) -> Plan:
         ]
         + [Step("看场景", "snapshot", {})],
     )
+
+
+class ReactiveLLM(ScriptedLLM):
+    """按 actions 顺序出下一步；callable 可以读 history 做自适应。"""
+
+    def __init__(self, actions) -> None:
+        self.actions = actions
+        self.feedback_seen: list[list[str]] = []
+
+    def plan(self, *, goal: str, tools, skills, scene: str) -> Plan:
+        return Plan(goal=goal, steps=[], rationale="react test")
+
+    def next_action(self, *, goal, plan, history, feedback, scene, tools):
+        self.feedback_seen.append(list(feedback))
+        index = len(history)
+        if index >= len(self.actions):
+            return None
+        action = self.actions[index]
+        return action(history) if callable(action) else action
 
 
 class AcceptanceTest(unittest.TestCase):
@@ -138,6 +158,112 @@ class AcceptanceTest(unittest.TestCase):
         _, _, registry, _ = build()
         with self.assertRaises(UnknownTool):
             registry.call("nope", {})
+
+    def test_09_delete_is_soft_and_redoable(self) -> None:
+        adapter, undo, registry, _ = build()
+        node = registry.call(
+            "create", {"kind": "mesh", "name": "box", "translate": [1.0, 2.0, 3.0]}
+        )
+        original_id = node["id"]
+        registry.call("transform", {"id": "box", "translate": [4.0, 5.0, 6.0]})
+
+        registry.call("delete", {"id": "box"})
+        self.assertEqual(adapter.apply("snapshot", {})[0], [])
+        with self.assertRaises(AdapterError):
+            registry.call("inspect", {"id": "box"})
+
+        undo.undo(1)
+        restored = adapter.apply("inspect", {"id": "box"})[0]
+        self.assertEqual(restored["id"], original_id)  # 同一个节点，不是重建
+        self.assertEqual(restored["translate"], [4.0, 5.0, 6.0])
+
+        undo.redo(1)
+        self.assertEqual(adapter.apply("snapshot", {})[0], [])
+        undo.undo(1)
+        self.assertEqual(adapter.apply("inspect", {"id": "box"})[0]["id"], original_id)
+
+    def test_10_react_uses_observation(self) -> None:
+        adapter, _, _, loop = build()
+
+        def second(history):
+            first = history[0].result
+            x = first["translate"][0] + 1.0
+            return Step(
+                "在旁边再建一个",
+                "create",
+                {"kind": "mesh", "name": "second", "translate": [x, 0.0, 0.0]},
+            )
+
+        loop.llm = ReactiveLLM(
+            [
+                Step("先建一个", "create", {"kind": "mesh", "name": "first"}),
+                second,
+            ]
+        )
+        result = loop.run_react("x", approve=lambda plan: True)
+
+        self.assertTrue(result.ok)
+        nodes = {n["name"]: n for n in adapter.apply("snapshot", {})[0]}
+        self.assertEqual(nodes["second"]["translate"], [1.0, 0.0, 0.0])
+
+    def test_11_react_repairs_after_error(self) -> None:
+        adapter, _, _, loop = build()
+        loop.llm = ReactiveLLM(
+            [
+                Step("乱来", "teleport", {"to": "moon"}),
+                Step("改正", "create", {"kind": "mesh", "name": "fixed"}),
+            ]
+        )
+        result = loop.run_react("x", approve=lambda plan: True)
+
+        self.assertFalse(result.steps[0].ok)
+        self.assertIn("teleport", result.steps[0].error or "")
+        self.assertTrue(result.steps[1].ok)
+        self.assertEqual([n["name"] for n in adapter.apply("snapshot", {})[0]], ["fixed"])
+
+    def test_12_react_nothing_written_before_approval(self) -> None:
+        adapter, _, _, loop = build()
+        loop.llm = ReactiveLLM([Step("建", "create", {"kind": "mesh", "name": "x"})])
+        result = loop.run_react("x", approve=lambda plan: False)
+
+        self.assertTrue(result.cancelled)
+        self.assertEqual(adapter.apply("snapshot", {})[0], [])
+
+    def test_13_react_stops_at_max_steps(self) -> None:
+        adapter, _, _, loop = build(policy=Policy(mode="auto", max_steps=2))
+        loop.llm = ReactiveLLM(
+            [
+                Step("a", "create", {"kind": "mesh", "name": "a"}),
+                Step("b", "create", {"kind": "mesh", "name": "b"}),
+                Step("c", "create", {"kind": "mesh", "name": "c"}),
+            ]
+        )
+        result = loop.run_react("x")
+
+        self.assertEqual(result.stopped_reason, "max_steps")
+        self.assertEqual(len(adapter.apply("snapshot", {})[0]), 2)
+
+    def test_14_react_passes_steering_as_feedback(self) -> None:
+        _, _, _, loop = build()
+        llm = ReactiveLLM(
+            [
+                Step("a", "create", {"kind": "mesh", "name": "a"}),
+                Step("b", "create", {"kind": "mesh", "name": "b"}),
+            ]
+        )
+        loop.llm = llm
+        state = {"fired": False}
+
+        def steer() -> list[str]:
+            if not state["fired"]:
+                state["fired"] = True
+                return ["改成 1 个"]
+            return []
+
+        result = loop.run_react("x", approve=lambda plan: True, steer=steer)
+
+        self.assertTrue(result.ok)
+        self.assertIn(["改成 1 个"], llm.feedback_seen)
 
 
 if __name__ == "__main__":

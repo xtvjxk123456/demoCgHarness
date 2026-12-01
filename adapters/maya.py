@@ -49,7 +49,13 @@ class MayaHost:
                 body = self._recv_exact(conn, length)
                 if body is None:
                     raise AdapterError("连接被关闭，响应体不完整")
-        except (ConnectionRefusedError, TimeoutError, OSError) as exc:
+        except TimeoutError as exc:
+            raise AdapterError(
+                f"已连上 Maya bridge（{self.host}:{self.port}），但 {self.timeout:g}s 没有响应。"
+                "常见原因：bridge 跑在 mayapy/批处理模式，主线程不会执行；"
+                "请在 Maya GUI 里执行 start_bridge。"
+            ) from exc
+        except (ConnectionRefusedError, OSError) as exc:
             raise AdapterError(
                 f"连不上 Maya bridge（{self.host}:{self.port}）。"
                 f"确认 Maya 里已执行 start_bridge({self.port})。原始错误: {exc}"
