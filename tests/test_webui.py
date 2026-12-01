@@ -37,6 +37,14 @@ class WebUISessionTest(unittest.TestCase):
         self.assertEqual(state["status"], "done")
         self.assertGreater(state["undo_depth"], 0)
         self.assertTrue(any(e["event"] == "plan" for e in state["events"]))
+        self.assertTrue(any(e["event"] == "scene" for e in state["events"]))
+
+    def test_check_reports_host(self) -> None:
+        session = Session()
+        ok, message, info = session.check({"adapter": "fake", "port": 0})
+        self.assertTrue(ok, message)
+        self.assertEqual(info["host"], "fake-m")
+        self.assertEqual(info["count"], 0)
 
     def test_approval_blocks_until_approved(self) -> None:
         session = Session()

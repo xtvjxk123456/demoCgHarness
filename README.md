@@ -29,11 +29,11 @@ python run_tests.py
 预期看到结尾是：
 
 ```
-Ran 24 tests in 0.0xx s
+Ran 25 tests in 0.0xx s
 
 OK
 
-全部通过：24 / 24
+全部通过：25 / 25
 ```
 
 看到 `全部通过` 就说明环境没问题，可以往下走。**如果这一步不过，后面都不用试。**
@@ -96,12 +96,15 @@ python -m harness.webui
 
 - 输入目标，选宿主（fake / fake-cm / Maya）和模型（离线规则 / OpenAI 兼容）
 - 选 `plan` 或 `react` 模式，决定要不要自动批准
+- 点「测试连接」确认连到哪个 Maya、当前场景有几个物体
 - 看计划，逐条批准或驳回
 - 实时看每步结果，执行中随时插话
+- 右侧「场景」列表会跟着每步刷新，确认物体真的进了宿主
 - 撤销/重做，清空回收站
 
-Maya 需要先在 Maya GUI 里 `start_bridge(端口)`，面板端口填同一个；OpenAI 需要设置
-`HARNESS_LLM_BASE_URL / HARNESS_LLM_API_KEY / HARNESS_LLM_MODEL`。
+默认宿主是 `fake`（内存场景），**不会修改 Maya**。要改 Maya，必须选 `Maya bridge`，
+并在**你正在看的那个 Maya GUI** 里先执行 `start_bridge(端口)`，端口要一致。
+如果「场景」列表有物体但 Maya 视图没变化，通常是连到了另一个 Maya 进程，或者相机没框选到新物体。
 
 ---
 
@@ -113,6 +116,7 @@ Maya 需要先在 Maya GUI 里 `start_bridge(端口)`，面板端口填同一个
 | 中文变成 `����` | 终端代码页不是 UTF-8 | 先执行 `chcp 65001`，或在 Windows Terminal 里跑 |
 | `No module named harness` | 不在项目根目录 | `cd C:\code\无限之心复刻` 再跑 |
 | `No module named maya` | 在普通 Python 里跑了 `maya_server.py` | 它只能在 Maya 内部执行，见下一节 |
+| Maya 场景没变化 | 用了 fake / 计划没批准 / bridge 不在当前 Maya | 面板点「测试连接」；选 Maya bridge 并批准执行 |
 
 ---
 
@@ -163,6 +167,9 @@ python -c "from adapters.maya import MayaHost; print(MayaHost().apply('snapshot'
 能看到 Maya 当前场景里的物体（一个列表）就说明链路通了。
 报 `连不上 Maya bridge` 就先回第 2 步确认端口。
 
+也可以直接开面板 `python -m harness.webui`，点「测试连接」；它会显示连到的 host
+和当前场景的物体数，比命令行更直观。
+
 ### 第 4 步：跑完整 demo
 
 ```powershell
@@ -205,7 +212,7 @@ skills/            领域知识，可开关
   scene-health-check/SKILL.md
   batch-place/SKILL.md
 
-tests/             24 个测试
+tests/             25 个测试
 run_tests.py       测试入口（绕开 PowerShell 的红字问题）
 ```
 
@@ -239,7 +246,7 @@ harness 不许 import 宿主 SDK、harness 只许用标准库。
 | 计划里有不存在的工具不会崩 | `test_06` / `test_11` |
 | ReAct 能看到结果再决定下一步 | `test_10` |
 | ReAct 有步数上限 | `test_13` |
-| Web 面板会话语义（自动/审批） | `test_webui` |
+| Web 面板会话语义（自动/审批/连接检查） | `test_webui` |
 | Maya 传输协议不依赖 Maya | `test_maya_transport` |
 | harness 不碰宿主 SDK / 不用第三方库 | `test_boundaries` |
 

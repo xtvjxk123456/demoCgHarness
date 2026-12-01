@@ -165,6 +165,33 @@ class Session:
         self._emit("trash", {"message": "回收站已清空"})
         return True, ""
 
+    def check(self, config: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
+        """测试宿主连接；Maya 用较短超时，避免卡住面板。"""
+        adapter_name = str(config.get("adapter") or "fake")
+        try:
+            port = int(config.get("port") or 7002)
+        except (TypeError, ValueError):
+            return False, "端口必须是整数", {}
+        if adapter_name not in ("fake", "fake-cm", "maya"):
+            return False, f"未知宿主: {adapter_name}", {}
+        try:
+            if adapter_name == "maya":
+                from adapters.maya import MayaHost
+
+                adapter = MayaHost(port=port, timeout=5)
+            else:
+                adapter = self._make_adapter({"adapter": adapter_name, "port": port})
+            nodes = adapter.apply("snapshot", {})[0] or []
+        except Exception as exc:
+            return False, f"{type(exc).__name__}: {exc}", {}
+
+        names = [n.get("name") for n in nodes if isinstance(n, dict)]
+        return True, "", {
+            "host": getattr(adapter, "label", adapter_name),
+            "count": len(nodes),
+            "names": names[:20],
+        }
+
     def snapshot(self, since: int = 0) -> dict[str, Any]:
         with self._lock:
             return {
@@ -183,6 +210,26 @@ class Session:
         with self._lock:
             self._seq += 1
             self._events.append({"seq": self._seq, "event": event, "payload": payload})
+            if len(self._events) > 2000:
+                self._events = self._events[-1000:]
+        if event in ("step_done", "step_error", "done", "undo", "redo", "trash"):
+            self._refresh_scene()
+
+    def _refresh_scene(self) -> None:
+        """每步之后抓一次快照，让面板能看见 fake/Maya 的实际场景。"""
+        with self._lock:
+            adapter = self._adapter
+        if adapter is None:
+            return
+        try:
+            nodes = adapter.apply("snapshot", {})[0] or []
+        except Exception:
+            return
+        with self._lock:
+            self._seq += 1
+            self._events.append(
+                {"seq": self._seq, "event": "scene", "payload": {"nodes": nodes}}
+            )
             if len(self._events) > 2000:
                 self._events = self._events[-1000:]
 
@@ -228,6 +275,15 @@ class Session:
                 self._loop = loop
                 self._adapter = adapter
                 self._trash_supported = hasattr(adapter, "empty_trash")
+
+            self._emit(
+                "host",
+                {
+                    "label": getattr(adapter, "label", cfg["adapter"]),
+                    "name": getattr(adapter, "name", cfg["adapter"]),
+                    "units_per_meter": getattr(adapter, "units_per_meter", None),
+                },
+            )
 
             if cfg["mode"] == "react":
                 result = loop.run_react(cfg["goal"], approve=self._approve, steer=self._steer)
@@ -304,7 +360,15 @@ HTML = r"""<!doctype html>
     padding: 9px 11px; font-size: 13px; }
   #steps code { color: var(--accent); background: #0f172a; border-radius: 4px;
     padding: 1px 5px; font-size: 11px; margin-left: 6px; }
-  #approval { display: none; gap: 8px; margin-top: 12px; }
+  #approval { display: none; gap: 8px; margin: 0 0 12px; padding: 10px;
+    border: 1px solid #6b5520; background: #2a2414; border-radius: 8px;
+    align-items: center; flex-wrap: wrap; }
+  #approval span { color: var(--warn); font-size: 12px; flex: 1; min-width: 180px; }
+  #scene { max-height: 180px; overflow: auto; font-size: 12px; display: flex;
+    flex-direction: column; gap: 3px; }
+  #scene .sceneRow { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; }
+  #conn.ok { color: var(--ok); }
+  #conn.err { color: var(--err); }
   #log { height: 330px; overflow: auto; display: flex; flex-direction: column; gap: 4px;
     font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 12px; }
   #log .row { display: block; padding: 2px 0; color: var(--muted); }
@@ -352,25 +416,31 @@ HTML = r"""<!doctype html>
       </label>
       <label class="check"><input id="auto" type="checkbox"> 自动批准</label>
       <button id="runBtn">生成并执行</button>
+      <button id="checkBtn" class="secondary">测试连接</button>
     </div>
-    <div class="muted" style="margin-top:8px">
+    <div id="conn" class="muted" style="margin-top:8px"></div>
+    <div id="hostHint" class="muted" style="margin-top:6px"></div>
+    <div class="muted" style="margin-top:6px">
       Maya 需先在 Maya GUI 里执行 <code>start_bridge(端口)</code>；OpenAI 需设置
       <code>HARNESS_LLM_BASE_URL / API_KEY / MODEL</code>。
     </div>
   </section>
 
   <section class="grid">
-    <div class="card">
+    <div class="card" id="planCard">
       <h2>计划</h2>
       <div id="planTitle" class="muted">等待计划…</div>
-      <ul id="steps"></ul>
       <div id="approval">
+        <span>计划已生成，等待你批准</span>
         <button id="approveBtn">批准执行</button>
         <button id="rejectBtn" class="secondary">驳回</button>
       </div>
+      <ul id="steps"></ul>
     </div>
     <div class="card">
-      <h2>执行日志</h2>
+      <h2>场景</h2>
+      <div id="scene" class="muted">（还没有场景）</div>
+      <h2 style="margin-top:16px">执行日志</h2>
       <div id="log"></div>
       <div id="error"></div>
     </div>
@@ -418,6 +488,9 @@ HTML = r"""<!doctype html>
       $("#runBtn").disabled = busy;
       $("#steerBtn").disabled = !busy;
       $("#approval").style.display = (s === "awaiting_approval") ? "flex" : "none";
+      if (s === "awaiting_approval") {
+        $("#planCard").scrollIntoView({behavior: "smooth", block: "start"});
+      }
     }
   }
 
@@ -443,6 +516,23 @@ HTML = r"""<!doctype html>
     });
   }
 
+  function renderScene(nodes) {
+    const el = $("#scene");
+    el.innerHTML = "";
+    if (!nodes.length) { el.textContent = "（空场景）"; return; }
+    const head = document.createElement("div");
+    head.className = "muted";
+    head.textContent = nodes.length + " 个物体";
+    el.appendChild(head);
+    nodes.forEach((n) => {
+      const row = document.createElement("div");
+      row.className = "sceneRow";
+      const pos = (n.translate || []).map((v) => Number(v).toFixed(2)).join(", ");
+      row.textContent = n.name + " (" + n.kind + ")" + (pos ? " @(" + pos + ")" : "");
+      el.appendChild(row);
+    });
+  }
+
   function handleEvent(e) {
     const p = e.payload || {};
     if (e.event === "plan") {
@@ -450,6 +540,11 @@ HTML = r"""<!doctype html>
       addLog("计划（" + ((p.steps || []).length) + " 步）", "muted");
     } else if (e.event === "goal") {
       addLog("目标：" + (p.goal || ""));
+    } else if (e.event === "host") {
+      addLog("宿主：" + (p.label || p.name || "") +
+             (p.units_per_meter ? "（units_per_meter=" + p.units_per_meter + "）" : ""));
+    } else if (e.event === "scene") {
+      renderScene(p.nodes || []);
     } else if (e.event === "step_start") {
       addLog("▶ " + ((p.step && p.step.title) || ""), "");
     } else if (e.event === "step_done") {
@@ -515,7 +610,9 @@ HTML = r"""<!doctype html>
     $("#log").innerHTML = "";
     $("#steps").innerHTML = "";
     $("#planTitle").textContent = "等待计划…";
+    $("#scene").textContent = "（还没有场景）";
     $("#error").textContent = "";
+    $("#conn").textContent = "";
     const cfg = {
       goal: $("#goal").value,
       adapter: $("#adapter").value,
@@ -530,6 +627,33 @@ HTML = r"""<!doctype html>
       $("#runBtn").disabled = true;
       $("#steerBtn").disabled = false;
     }
+  }
+
+  async function checkConn() {
+    const cfg = {
+      adapter: $("#adapter").value,
+      port: Number($("#port").value || 0)
+    };
+    const el = $("#conn");
+    el.className = "muted";
+    el.textContent = "正在连接…";
+    const data = await post("/api/check", cfg);
+    if (!data.ok) {
+      el.className = "err";
+      el.textContent = "连接失败：" + (data.error || "未知错误");
+      return;
+    }
+    el.className = "ok";
+    const names = (data.names || []).join(", ");
+    el.textContent = "连接成功：" + data.host + "（" + data.count + " 个物体）" +
+                     (names ? "：" + names : "");
+  }
+
+  function updateHostHint() {
+    const value = $("#adapter").value;
+    $("#hostHint").textContent = value === "maya"
+      ? "Maya 模式：请确认 bridge 是在你正在看的那个 Maya GUI 里启动的，端口要一致。"
+      : "fake 是内存场景，不会修改 Maya；要改 Maya 请选 Maya bridge。";
   }
 
   async function approve(ok) {
@@ -550,6 +674,8 @@ HTML = r"""<!doctype html>
   }
 
   $("#runBtn").addEventListener("click", startRun);
+  $("#checkBtn").addEventListener("click", checkConn);
+  $("#adapter").addEventListener("change", updateHostHint);
   $("#approveBtn").addEventListener("click", () => approve(true));
   $("#rejectBtn").addEventListener("click", () => approve(false));
   $("#steerBtn").addEventListener("click", steer);
@@ -557,6 +683,7 @@ HTML = r"""<!doctype html>
   $("#redoBtn").addEventListener("click", () => post("/api/redo", {}));
   $("#trashBtn").addEventListener("click", emptyTrash);
   setInterval(poll, 400);
+  updateHostHint();
   poll();
 </script>
 </body>
@@ -624,6 +751,13 @@ class Handler(BaseHTTPRequestHandler):
                 ok, message = self.session.redo()
             elif path == "/api/empty_trash":
                 ok, message = self.session.empty_trash()
+            elif path == "/api/check":
+                ok, message, info = self.session.check(body)
+                if ok:
+                    self._send_json({"ok": True, **info})
+                else:
+                    self._send_json({"ok": False, "error": message}, 409)
+                return
             else:
                 self._send_json({"ok": False, "error": "未知接口"}, 404)
                 return
