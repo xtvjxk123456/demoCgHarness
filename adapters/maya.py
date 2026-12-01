@@ -2,7 +2,7 @@
 
 对应 adapters/maya_server.py 里跑在 Maya 内的 bridge。
 单位：Maya 默认厘米，所以 units_per_meter = 100。
-未在真 Maya 上验证；首次使用请跑一次 snapshot 确认链路。
+已在 Maya 2022 上验证 selftest 与完整 demo；首次使用仍建议先跑一次 snapshot 确认链路。
 """
 
 from __future__ import annotations

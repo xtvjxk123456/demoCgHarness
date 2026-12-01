@@ -144,8 +144,8 @@ python -m harness.cli demo --adapter maya --port 7002 --auto
 在 Maya 里按 Ctrl+Z，应该能一步步退回 demo 建的东西。
 （Agent 自己的撤销栈和 Maya 的 undo 是两层，都在维护。）
 
-> ⚠️ bridge 还没有在真 Maya 上跑过完整流程。自检过了说明操作逻辑没问题，
-> 网络和主线程调度仍可能有意外。第一次跑请用空场景。
+> ✅ 已在 Maya 2022 上验证：自检 8/8、bridge + `demo --auto` 8 步、
+> harness 撤销/重做全部通过。第一次跑仍建议用空场景，方便观察每一步结果。
 
 ---
 
@@ -237,13 +237,15 @@ demo 最后两行就是证据：同一份计划，`units_per_meter=1` 时内部�
 - 插话只影响**剩余步骤**；已经建好的东西要改，得显式删除。
 - 删除后的重做未完整实现（`restore` 没有回填逆操作）。
 - Maya 的 `material` 无法恢复「原本没有材质」的状态。
+- Maya 的 `delete` 逆操作按节点类型重建物体（mesh → 默认立方体，light → pointLight），
+  只保留名字、层级、变换和材质，不保留原始几何与灯光参数。
 - 计划是一次性生成的，还没有逐工具调用的 ReAct 循环。
 
 ---
 
 ## 九、下一步
 
-1. 在真 Maya 上跑通 create → undo → snapshot。
+1. ~~在真 Maya 上跑通 create → undo → snapshot。~~（已在 Maya 2022 上完成）
 2. 补逐工具调用：让模型看到每步结果再决定下一步。
 3. 加 PySide6 面板做瘦客户端，循环仍留在进程外。
 4. 接第二个宿主（Blender / UE），用 `test_04` 验证边界没漏。

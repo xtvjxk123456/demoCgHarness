@@ -134,6 +134,7 @@ def _capture(node: str) -> dict[str, Any]:
     data = _node(node)
     parent = data.pop("parent")
     data.pop("id")
+    data.pop("attrs", None)  # 目前恒为空，且 _op_create 不接受这个参数
     data["parent_name"] = _short_name(parent) if parent else None
     return data
 
@@ -182,7 +183,11 @@ def _op_create(
 
 def _op_delete(id: str) -> tuple[None, dict[str, Any] | None]:
     node = _resolve(id)
-    subtree = [node] + (cmds.listRelatives(node, allDescendents=True, fullPath=True) or [])
+    descendants = cmds.listRelatives(node, allDescendents=True, fullPath=True) or []
+    # 只快照 transform：shape 不能 xform，也无法用 _op_create 重建。
+    # 按路径深度排序，保证父级先于子级重建。
+    transforms = [n for n in descendants if cmds.nodeType(n) in ("transform", "joint")]
+    subtree = [node] + sorted(transforms, key=lambda n: n.count("|"))
     restore = [_capture(n) for n in subtree]  # 父在前、子在后
     cmds.delete(node)
     return None, {"op": "restore", "args": {"nodes": restore}}
@@ -235,10 +240,12 @@ def _op_parent(id: str, parent: str | None) -> tuple[dict[str, Any], dict[str, A
     node = _resolve(id)
     before = (cmds.listRelatives(node, parent=True, fullPath=True) or [None])[0]
     if parent:
-        cmds.parent(node, _resolve(parent))  # 默认 absolute，保持世界位置
+        moved = cmds.parent(node, _resolve(parent))[0]  # 默认 absolute，保持世界位置
     else:
-        cmds.parent(node, world=True)
-    return _node(node), {"op": "parent", "args": {"id": node, "parent": before}}
+        moved = cmds.parent(node, world=True)[0]
+    # parent 之后长名已变，必须用返回的新名字，不能再用 node
+    moved = _long_name(moved)
+    return _node(moved), {"op": "parent", "args": {"id": moved, "parent": before}}
 
 
 def _op_duplicate(id: str, name: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -344,9 +351,13 @@ def run_selftest(cleanup: bool = True) -> bool:
     def parent_keeps_world_position() -> None:
         call("create", {"kind": "group", "name": "st_group"})
         before = _node("st_cube")["translate"]
-        _dispatch("parent", {"id": "st_cube", "parent": "st_group"})
+        _, inverse = call("parent", {"id": "st_cube", "parent": "st_group"})
         after = _node("st_cube")["translate"]
         assert all(abs(a - b) < 1e-4 for a, b in zip(before, after)), f"{before} -> {after}"
+        # 逆操作要能把它摘下再挂回去，且不丢世界位置
+        _dispatch(inverse["op"], inverse["args"])
+        assert not (cmds.listRelatives("st_cube", parent=True) or []), "逆操作没把 st_cube 摘回世界"
+        _dispatch("parent", {"id": "st_cube", "parent": "st_group"})
 
     def duplicate_cube() -> None:
         node, _ = call("duplicate", {"id": "st_cube", "name": "st_cube_copy"})
