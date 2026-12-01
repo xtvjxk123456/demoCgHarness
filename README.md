@@ -29,11 +29,11 @@ python run_tests.py
 预期看到结尾是：
 
 ```
-Ran 21 tests in 0.0xx s
+Ran 22 tests in 0.0xx s
 
 OK
 
-全部通过：21 / 21
+全部通过：22 / 22
 ```
 
 看到 `全部通过` 就说明环境没问题，可以往下走。**如果这一步不过，后面都不用试。**
@@ -109,14 +109,14 @@ exec(open(r"C:\code\无限之心复刻\adapters\maya_server.py", encoding="utf-8
 run_selftest()
 ```
 
-它不起网络，直接在 Maya 里跑 8 项检查：创建、变换+逆操作、材质读写、父子保持世界位置、
-复制、快照、删除+恢复、撤销块。预期结尾：
+它不起网络，直接在 Maya 里跑 9 项检查：创建、变换+逆操作、材质读写+逆操作、
+父子保持世界位置、复制、快照、删除+恢复+重做、清空回收站、撤销块。预期结尾：
 
 ```
 === harness Maya 自检 ===
   PASS  create
   ...
-=== 8 / 8 ===
+=== 9 / 9 ===
 ```
 
 自检结束会把自己建的东西删干净，不会弄脏你的场景。
@@ -184,7 +184,7 @@ skills/            领域知识，可开关
   scene-health-check/SKILL.md
   batch-place/SKILL.md
 
-tests/             21 个测试
+tests/             22 个测试
 run_tests.py       测试入口（绕开 PowerShell 的红字问题）
 ```
 
@@ -211,6 +211,7 @@ harness 不许 import 宿主 SDK、harness 只许用标准库。
 |---|---|
 | 未批准前不写任何东西 | `test_01` / `test_12` |
 | 每步可撤销、可重做 | `test_02` / `test_09` |
+| 回收站可永久清空 | `test_15` |
 | 中途插话能改变后续执行 | `test_03` / `test_14` |
 | 换宿主只换 adapter | `test_04` |
 | Skill 可加载、可关闭 | `test_05` |
@@ -251,10 +252,9 @@ demo 最后两行就是证据：同一份计划，`units_per_meter=1` 时内部�
 
 - 插话只影响**剩余步骤**；已经建好的东西要改，得显式删除。
   在 `plan` 模式下会重排剩余计划；在 `react` 模式下会作为反馈传给模型的下一步。
-- Maya 的 `material` 无法恢复「原本没有材质」的状态。
 - Maya 的 `delete` 是软删除：物体移进隐藏组 `__harness_trash__`，不释放内存和文件体积；
   撤销会移回原处。回收站里的名字仍被占用，重新创建同名物体会得到 `name1`；
-  需要真正清理时手动删除该隐藏组，对应撤销会失效。
+  需要真正清理时用 `demo --purge-trash`（或 Maya 里 `empty_trash()`），清理后对应撤销会失效。
 - 默认 `plan` 模式仍是一次性计划；需要逐工具观察和调整时用 `--mode react`。
 
 ---

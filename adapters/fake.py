@@ -203,3 +203,9 @@ class FakeHost:
         ]
         nodes.sort(key=lambda n: n.id)
         return [self._emit(n) for n in nodes[:limit]], None
+
+    def empty_trash(self) -> None:
+        """永久清空回收站；不可撤销。"""
+        for nid in list(self._trash):
+            self._nodes.pop(nid, None)
+        self._trash.clear()

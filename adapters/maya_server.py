@@ -78,6 +78,12 @@ def _ensure_trash() -> str:
     return _long_name(TRASH_GROUP)
 
 
+def empty_trash() -> None:
+    """永久删除回收站里的东西；不可撤销，清空后对应的删除也不能再 undo。"""
+    if cmds.objExists(TRASH_GROUP):
+        cmds.delete(TRASH_GROUP)
+
+
 def _resolve(ref: str, allow_trash: bool = False) -> str:
     if not ref:
         raise ValueError("空的物体引用")
@@ -134,7 +140,12 @@ def _material_of(node: str) -> str | None:
     return None
 
 
-def _assign_material(node: str, material: str) -> None:
+def _assign_material(node: str, material: str | None) -> None:
+    if material is None:
+        # 清除材质 = 回到 Maya 的默认 shading group；这样 material 的逆操作也能还原「无材质」
+        for target in _shapes(node) or [node]:
+            cmds.sets(target, edit=True, forceElement="initialShadingGroup")
+        return
     engine = f"{material}SG"
     if not cmds.objExists(engine):
         if not cmds.objExists(material):
@@ -250,13 +261,11 @@ def _op_transform(
     return _node(node), {"op": "transform", "args": {"id": node, **before}}
 
 
-def _op_material(id: str, material: str | None) -> tuple[dict[str, Any], dict[str, Any] | None]:
+def _op_material(id: str, material: str | None) -> tuple[dict[str, Any], dict[str, Any]]:
     node = _resolve(id)
     before = _material_of(node)
-    if material:
-        _assign_material(node, material)
-    # 已知限制：无法恢复「原本没有材质」的状态
-    return _node(node), ({"op": "material", "args": {"id": node, "material": before}} if before else None)
+    _assign_material(node, material)
+    return _node(node), {"op": "material", "args": {"id": node, "material": before}}
 
 
 def _op_parent(id: str, parent: str | None) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -312,6 +321,10 @@ _READ_ONLY = {"inspect", "snapshot"}
 
 
 def _dispatch(op: str, args: dict[str, Any]) -> dict[str, Any]:
+    if op == "__empty_trash__":
+        # 维护动作，不进工具空间：没有逆操作，清空后相关 delete 不能 undo
+        empty_trash()
+        return {"result": None, "inverse": None}
     handler = _OPS.get(op)
     if handler is None:
         raise ValueError(f"未知操作: {op}")
@@ -369,9 +382,20 @@ def run_selftest(cleanup: bool = True) -> bool:
         assert abs(back[0] - 1.0) < 1e-6, f"逆操作没把位置改回去，现在是 {back}"
 
     def material_cube() -> None:
-        _dispatch("material", {"id": "st_cube", "material": "st_mat"})
+        _, assign = call("material", {"id": "st_cube", "material": "st_mat"})
         actual = _material_of(_resolve("st_cube"))
         assert actual == "st_mat", f"读回来是 {actual}"
+
+        # 清空材质，再撤销回 st_mat
+        _, clear = call("material", {"id": "st_cube", "material": None})
+        assert _material_of(_resolve("st_cube")) is None, "材质没清掉"
+        _dispatch(clear["op"], clear["args"])
+        assert _material_of(_resolve("st_cube")) == "st_mat", "撤销清空后没回到 st_mat"
+
+        # 再撤销最初的赋值，应该回到「无材质」
+        _dispatch(assign["op"], assign["args"])
+        assert _material_of(_resolve("st_cube")) is None, "撤销赋值后没回到无材质"
+        _dispatch("material", {"id": "st_cube", "material": "st_mat"})
 
     def parent_keeps_world_position() -> None:
         call("create", {"kind": "group", "name": "st_group"})
@@ -431,13 +455,24 @@ def run_selftest(cleanup: bool = True) -> bool:
         cmds.undo()  # 一个 chunk = 一次撤销
         assert not cmds.objExists("st_undo"), "undo chunk 没有把整个操作退掉"
 
+    def empty_trash_works() -> None:
+        empty_trash()
+        assert not cmds.objExists(TRASH_GROUP), "回收站没清掉"
+        try:
+            _resolve("st_cube_copy", allow_trash=True)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("清空回收站后还能找到 st_cube_copy")
+
     check("create", create_cube)
     check("transform + 逆操作", transform_cube)
-    check("material 读写", material_cube)
+    check("material 读写 + 逆操作", material_cube)
     check("parent 保持世界位置", parent_keeps_world_position)
     check("duplicate", duplicate_cube)
     check("snapshot", snapshot_sees_them)
-    check("delete + restore", delete_and_restore)
+    check("delete + restore + redo", delete_and_restore)
+    check("empty trash", empty_trash_works)
     check("undo chunk", undo_chunk_works)
 
     if cleanup:
@@ -519,16 +554,10 @@ def _handle_client(conn: socket.socket) -> None:
                 )
 
 
-def _serve(port: int) -> None:
-    global _server
-    _server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    _server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    _server.bind((_HOST, port))
-    _server.listen(8)
-    print(f"[infHeart-harness] bridge listening on {_HOST}:{port}")
+def _serve(server: socket.socket) -> None:
     while not _stop.is_set():
         try:
-            conn, _ = _server.accept()
+            conn, _ = server.accept()
         except OSError:
             break
         threading.Thread(target=_handle_client, args=(conn,), daemon=True).start()
@@ -540,13 +569,27 @@ def start_bridge(port: int = 7002) -> None:
     只能在有 GUI 的 Maya 里用：批处理模式没有主线程事件循环，
     executeInMainThreadWithResult 不会返回，请求会永远挂住。
     """
+    global _server
+
     if cmds.about(batch=True):
         raise RuntimeError(
             "start_bridge 只能在有 GUI 的 Maya 里运行；"
             "mayapy/批处理模式没有主线程事件循环，请求会挂住。"
         )
+
     _stop.clear()
-    threading.Thread(target=_serve, args=(port,), daemon=True).start()
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        server.bind((_HOST, port))
+        server.listen(8)
+    except OSError as exc:
+        server.close()
+        raise RuntimeError(f"bridge 端口 {port} 启动失败: {exc}") from exc
+
+    _server = server
+    print(f"[infHeart-harness] bridge listening on {_HOST}:{port}")
+    threading.Thread(target=_serve, args=(server,), daemon=True).start()
 
 
 def stop_bridge() -> None:

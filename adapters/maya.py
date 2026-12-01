@@ -35,6 +35,12 @@ class MayaHost:
             raise AdapterError(response.get("error") or "Maya 端返回未知错误")
         return response.get("result"), response.get("inverse")
 
+    def empty_trash(self) -> None:
+        """永久清空 Maya 的隐藏回收站；不可撤销。"""
+        response = self._request({"op": "__empty_trash__", "args": {}})
+        if not response.get("ok"):
+            raise AdapterError(response.get("error") or "清空回收站失败")
+
     # ------------------------------------------------------------ #
 
     def _request(self, payload: dict[str, Any]) -> dict[str, Any]:

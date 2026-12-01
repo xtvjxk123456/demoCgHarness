@@ -158,6 +158,7 @@ def main(argv: list[str] | None = None) -> int:
     demo.add_argument("--steer-at", type=int, default=0, help="执行到第 N 步后插话")
     demo.add_argument("--steer", default="改成 3 个物体")
     demo.add_argument("--no-undo-demo", action="store_true")
+    demo.add_argument("--purge-trash", action="store_true", help="演示结束后清空回收站（不可撤销）")
 
     args = parser.parse_args(argv)
     if args.cmd != "demo":
@@ -176,6 +177,14 @@ def main(argv: list[str] | None = None) -> int:
         print("\n换宿主验证（同一份计划、同一份 harness，只换 adapter 的单位系数）：")
         portability_demo(plan, 1.0)
         portability_demo(plan, 100.0)
+
+    if args.purge_trash:
+        purge = getattr(adapter, "empty_trash", None)
+        if purge is None:
+            print("\n当前 adapter 不支持清空回收站。")
+        else:
+            purge()
+            print("\n回收站已清空（对应删除的撤销会失效）。")
 
     return code
 

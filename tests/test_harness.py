@@ -265,6 +265,17 @@ class AcceptanceTest(unittest.TestCase):
         self.assertTrue(result.ok)
         self.assertIn(["改成 1 个"], llm.feedback_seen)
 
+    def test_15_empty_trash_is_permanent(self) -> None:
+        adapter, _, registry, _ = build()
+        registry.call("create", {"kind": "mesh", "name": "gone"})
+        registry.call("delete", {"id": "gone"})
+
+        adapter.empty_trash()
+
+        self.assertEqual(adapter.apply("snapshot", {})[0], [])
+        with self.assertRaises(AdapterError):
+            registry.call("inspect", {"id": "gone"})
+
 
 if __name__ == "__main__":
     unittest.main()
