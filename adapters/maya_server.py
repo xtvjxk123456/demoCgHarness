@@ -3,16 +3,12 @@
 用法：在 Maya 的 Script Editor（Python 标签）里执行
 
     exec(open(r"C:\\code\\无限之心复刻\\adapters\\maya_server.py", encoding="utf-8").read())
-    start_bridge(7002)
 
-然后另开一个终端：
-
-    python -m harness.cli demo --adapter maya --port 7002
+    run_selftest()      # 先做这一步：不经过网络，直接验证 8 个操作 + 撤销
+    start_bridge(7002)  # 再来这一步：开给 harness 用
 
 协议：4 字节大端长度 + UTF-8 JSON，避开 commandPort 的 4096 字符限制与 MEL 解析。
 每个请求都在主线程执行（maya.cmds 不允许跨线程），并包在独立 undo chunk 里。
-
-注意：本文件尚未在真 Maya 上验证，只做了防御性处理。第一次用请先在空场景里试。
 """
 
 from __future__ import annotations
@@ -29,6 +25,8 @@ import maya.utils as mu
 
 _HOST = "127.0.0.1"
 UNITS_PER_METER = 100.0  # Maya 默认厘米
+
+_DEFAULT_SHADING_GROUPS = {"initialShadingGroup", "initialParticleSE"}
 
 _stop = threading.Event()
 _server: socket.socket | None = None
@@ -54,6 +52,10 @@ def _long_name(node: str) -> str:
     return names[0] if names else node
 
 
+def _short_name(node: str) -> str:
+    return node.rsplit("|", 1)[-1]
+
+
 def _resolve(ref: str) -> str:
     if not ref:
         raise ValueError("空的物体引用")
@@ -61,11 +63,11 @@ def _resolve(ref: str) -> str:
     if len(found) == 1:
         return found[0]
     if len(found) > 1:
-        exact = [n for n in found if n.rsplit("|", 1)[-1] == ref]
+        exact = [n for n in found if _short_name(n) == ref]
         if len(exact) == 1:
             return exact[0]
         raise ValueError(f"引用不唯一，请用完整路径: {ref} -> {found[:5]}")
-    matches = [n for n in (cmds.ls(type="transform", long=True) or []) if n.rsplit("|", 1)[-1] == ref]
+    matches = [n for n in (cmds.ls(type="transform", long=True) or []) if _short_name(n) == ref]
     if len(matches) == 1:
         return matches[0]
     if not matches:
@@ -73,9 +75,12 @@ def _resolve(ref: str) -> str:
     raise ValueError(f"名字不唯一，请用完整路径: {ref}")
 
 
+def _shapes(node: str) -> list[str]:
+    return cmds.listRelatives(node, shapes=True, fullPath=True) or []
+
+
 def _kind_of(node: str) -> str:
-    shapes = cmds.listRelatives(node, shapes=True, fullPath=True) or []
-    for shape in shapes:
+    for shape in _shapes(node):
         node_type = cmds.nodeType(shape)
         if node_type in ("mesh", "nurbsSurface"):
             return "mesh"
@@ -87,26 +92,37 @@ def _kind_of(node: str) -> str:
 
 
 def _material_of(node: str) -> str | None:
-    engines = cmds.listConnections(node, type="shadingEngine") or []
-    if not engines:
-        return None
-    name = engines[0]
-    return name[:-2] if name.endswith("SG") else name
+    # 材质连在 shape 上，不是 transform 上——直接查 transform 永远查不到
+    for target in _shapes(node) or [node]:
+        engines = cmds.listConnections(target, type="shadingEngine") or []
+        for engine in engines:
+            if engine in _DEFAULT_SHADING_GROUPS:
+                continue
+            return engine[:-2] if engine.endswith("SG") else engine
+    return None
+
+
+def _assign_material(node: str, material: str) -> None:
+    engine = f"{material}SG"
+    if not cmds.objExists(engine):
+        if not cmds.objExists(material):
+            cmds.shadingNode("lambert", asShader=True, name=material)
+        cmds.sets(renderable=True, noSurfaceShader=True, empty=True, name=engine)
+        cmds.connectAttr(f"{material}.outColor", f"{engine}.surfaceShader", force=True)
+    for target in _shapes(node) or [node]:
+        cmds.sets(target, edit=True, forceElement=engine)
 
 
 def _node(node: str) -> dict[str, Any]:
     long_name = _long_name(node)
-    translate = _vec_out(cmds.xform(long_name, q=True, ws=True, t=True))
-    rotate = cmds.xform(long_name, q=True, ws=True, ro=True)
-    scale = cmds.xform(long_name, q=True, r=True, s=True)
     parent = cmds.listRelatives(long_name, parent=True, fullPath=True) or []
     return {
         "id": long_name,
-        "name": long_name.rsplit("|", 1)[-1],
+        "name": _short_name(long_name),
         "kind": _kind_of(long_name),
-        "translate": translate,
-        "rotate": [float(v) for v in rotate],
-        "scale": [float(v) for v in scale],
+        "translate": _vec_out(cmds.xform(long_name, q=True, ws=True, t=True)),
+        "rotate": [float(v) for v in cmds.xform(long_name, q=True, ws=True, ro=True)],
+        "scale": [float(v) for v in cmds.xform(long_name, q=True, r=True, s=True)],
         "material": _material_of(long_name),
         "parent": parent[0] if parent else None,
         "attrs": {},
@@ -114,9 +130,11 @@ def _node(node: str) -> dict[str, Any]:
 
 
 def _capture(node: str) -> dict[str, Any]:
+    """给「撤销删除」用的完整快照。父级用名字记录，重建后按名字重新挂。"""
     data = _node(node)
-    data.pop("id", None)
-    data.pop("parent", None)
+    parent = data.pop("parent")
+    data.pop("id")
+    data["parent_name"] = _short_name(parent) if parent else None
     return data
 
 
@@ -132,7 +150,8 @@ def _op_create(
     rotate: list[float] | None = None,
     scale: list[float] | None = None,
     parent: str | None = None,
-    id: str | None = None,
+    material: str | None = None,
+    id: str | None = None,  # 协议占位：Maya 无法指定节点路径，只按 name 重建
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     if kind == "mesh":
         node = cmds.polyCube(name=name or "pCube#", ch=False)[0]
@@ -151,8 +170,11 @@ def _op_create(
         cmds.xform(node, ws=True, ro=[float(v) for v in rotate])
     if scale is not None:
         cmds.xform(node, r=True, s=[float(v) for v in scale])
+    if material:
+        _assign_material(node, material)
     if parent:
-        cmds.parent(node, _resolve(parent), relative=True)
+        # 默认就是 absolute：保持世界位置不变
+        cmds.parent(node, _resolve(parent))
 
     long_name = _long_name(node)
     return _node(long_name), {"op": "delete", "args": {"id": long_name}}
@@ -161,18 +183,22 @@ def _op_create(
 def _op_delete(id: str) -> tuple[None, dict[str, Any] | None]:
     node = _resolve(id)
     subtree = [node] + (cmds.listRelatives(node, allDescendents=True, fullPath=True) or [])
-    # 父在前、子在后，重建时顺序才对
-    restore: list[dict[str, Any]] = []
-    for name in subtree:
-        data = _capture(name)
-        restore.append({"name": data.pop("name"), **data})
+    restore = [_capture(n) for n in subtree]  # 父在前、子在后
     cmds.delete(node)
     return None, {"op": "restore", "args": {"nodes": restore}}
 
 
 def _op_restore(nodes: list[dict[str, Any]]) -> tuple[None, None]:
+    created: list[tuple[str, str | None]] = []
     for item in nodes:
-        _op_create(**item)
+        data = dict(item)
+        parent_name = data.pop("parent_name", None)
+        name = data.pop("name")
+        node, _ = _op_create(name=name, **data)
+        created.append((node["id"], parent_name))
+    for node_id, parent_name in created:
+        if parent_name and cmds.objExists(parent_name):
+            cmds.parent(node_id, parent_name)
     return None, None
 
 
@@ -200,12 +226,8 @@ def _op_material(id: str, material: str | None) -> tuple[dict[str, Any], dict[st
     node = _resolve(id)
     before = _material_of(node)
     if material:
-        if not cmds.objExists(material):
-            cmds.shadingNode("lambert", asShader=True, name=material)
-            cmds.sets(renderable=True, noSurfaceShader=True, empty=True, name=f"{material}SG")
-            cmds.connectAttr(f"{material}.outColor", f"{material}SG.surfaceShader", f=True)
-        cmds.sets(node, edit=True, forceElement=f"{material}SG")
-    # 反向只能恢复「原有材质」，无法恢复「原本没有材质」的状态，属已知限制
+        _assign_material(node, material)
+    # 已知限制：无法恢复「原本没有材质」的状态
     return _node(node), ({"op": "material", "args": {"id": node, "material": before}} if before else None)
 
 
@@ -213,15 +235,15 @@ def _op_parent(id: str, parent: str | None) -> tuple[dict[str, Any], dict[str, A
     node = _resolve(id)
     before = (cmds.listRelatives(node, parent=True, fullPath=True) or [None])[0]
     if parent:
-        cmds.parent(node, _resolve(parent), relative=True)
+        cmds.parent(node, _resolve(parent))  # 默认 absolute，保持世界位置
     else:
-        cmds.parent(node, world=True, relative=True)
+        cmds.parent(node, world=True)
     return _node(node), {"op": "parent", "args": {"id": node, "parent": before}}
 
 
 def _op_duplicate(id: str, name: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     node = _resolve(id)
-    copy = cmds.duplicate(node, name=name)[0]
+    copy = cmds.duplicate(node, **({"name": name} if name else {}))[0]
     long_name = _long_name(copy)
     return _node(long_name), {"op": "delete", "args": {"id": long_name}}
 
@@ -254,12 +276,14 @@ _OPS = {
     "snapshot": _op_snapshot,
 }
 
+_READ_ONLY = {"inspect", "snapshot"}
+
 
 def _dispatch(op: str, args: dict[str, Any]) -> dict[str, Any]:
     handler = _OPS.get(op)
     if handler is None:
         raise ValueError(f"未知操作: {op}")
-    writable = op not in ("inspect", "snapshot")
+    writable = op not in _READ_ONLY
     if writable:
         cmds.undoInfo(openChunk=True, chunkName=f"agent:{op}")
     try:
@@ -268,6 +292,117 @@ def _dispatch(op: str, args: dict[str, Any]) -> dict[str, Any]:
         if writable:
             cmds.undoInfo(closeChunk=True)
     return {"result": result, "inverse": inverse}
+
+
+# --------------------------------------------------------------------------- #
+# 自检：先确认 Maya 侧的操作本身是对的，再谈网络
+# --------------------------------------------------------------------------- #
+
+
+def run_selftest(cleanup: bool = True) -> bool:
+    """在 Maya 里直接跑，不经过 socket。全部 PASS 再去 start_bridge。"""
+    results: list[tuple[str, bool, str]] = []
+
+    def check(label: str, fn) -> None:
+        try:
+            fn()
+            results.append((label, True, ""))
+        except Exception as exc:  # 自检要收集全部结果，不能第一个错就停
+            results.append((label, False, f"{type(exc).__name__}: {exc}"))
+
+    def call(op: str, args: dict[str, Any]) -> tuple[Any, dict[str, Any] | None]:
+        # _dispatch 返回 {"result":..., "inverse":...}，不是元组；统一在这里拆
+        payload = _dispatch(op, args)
+        return payload["result"], payload["inverse"]
+
+    original = set(cmds.ls(type="transform", long=True) or [])
+
+    # 前一次跑剩下的 st_* 会占掉名字，导致这次全部变成 st_cube1；先清干净
+    for leftover in cmds.ls("st_*", type="transform", long=True) or []:
+        try:
+            cmds.delete(leftover)
+        except Exception:
+            pass
+
+    def create_cube() -> None:
+        node, _ = call("create", {"kind": "mesh", "name": "st_cube", "translate": [1.0, 2.0, 3.0]})
+        assert node["name"] == "st_cube", f"实际名字是 {node['name']}"
+        assert abs(node["translate"][0] - 1.0) < 1e-6, f"实际位置是 {node['translate']}"
+
+    def transform_cube() -> None:
+        node, inverse = call("transform", {"id": "st_cube", "translate": [0.0, 0.5, 0.0]})
+        assert abs(node["translate"][1] - 0.5) < 1e-6, f"实际位置是 {node['translate']}"
+        _dispatch(inverse["op"], inverse["args"])
+        back = _node("st_cube")["translate"]
+        assert abs(back[0] - 1.0) < 1e-6, f"逆操作没把位置改回去，现在是 {back}"
+
+    def material_cube() -> None:
+        _dispatch("material", {"id": "st_cube", "material": "st_mat"})
+        actual = _material_of(_resolve("st_cube"))
+        assert actual == "st_mat", f"读回来是 {actual}"
+
+    def parent_keeps_world_position() -> None:
+        call("create", {"kind": "group", "name": "st_group"})
+        before = _node("st_cube")["translate"]
+        _dispatch("parent", {"id": "st_cube", "parent": "st_group"})
+        after = _node("st_cube")["translate"]
+        assert all(abs(a - b) < 1e-4 for a, b in zip(before, after)), f"{before} -> {after}"
+
+    def duplicate_cube() -> None:
+        node, _ = call("duplicate", {"id": "st_cube", "name": "st_cube_copy"})
+        assert node["name"] == "st_cube_copy", f"实际名字是 {node['name']}"
+
+    def snapshot_sees_them() -> None:
+        nodes, _ = call("snapshot", {})
+        names = {n["name"] for n in nodes}
+        assert {"st_cube", "st_group", "st_cube_copy"} <= names, f"场景里只有 {sorted(names)}"
+
+    def delete_and_restore() -> None:
+        _dispatch("delete", {"id": "st_cube_copy"})
+        assert not cmds.objExists("st_cube_copy"), "删除没生效"
+        _, inverse = call("delete", {"id": "st_group"})
+        assert not cmds.objExists("st_group"), "删除 group 没生效"
+        _dispatch(inverse["op"], inverse["args"])  # 走 restore 逆操作
+        assert cmds.objExists("st_group"), "restore 没把 group 恢复"
+        assert cmds.objExists("st_cube"), "restore 没把子物体恢复"
+        parent = cmds.listRelatives("st_cube", parent=True) or []
+        assert parent and parent[0] == "st_group", f"父子关系没恢复，现在是 {parent}"
+
+    def undo_chunk_works() -> None:
+        _dispatch("create", {"kind": "mesh", "name": "st_undo"})
+        assert cmds.objExists("st_undo")
+        cmds.undo()  # 一个 chunk = 一次撤销
+        assert not cmds.objExists("st_undo"), "undo chunk 没有把整个操作退掉"
+
+    check("create", create_cube)
+    check("transform + 逆操作", transform_cube)
+    check("material 读写", material_cube)
+    check("parent 保持世界位置", parent_keeps_world_position)
+    check("duplicate", duplicate_cube)
+    check("snapshot", snapshot_sees_them)
+    check("delete + restore", delete_and_restore)
+    check("undo chunk", undo_chunk_works)
+
+    if cleanup:
+        for node in (cmds.ls(type="transform", long=True) or []):
+            if node not in original:
+                try:
+                    cmds.delete(node)
+                except Exception:
+                    pass
+        for leftover in ("st_mat", "st_matSG"):
+            if cmds.objExists(leftover):
+                try:
+                    cmds.delete(leftover)
+                except Exception:
+                    pass
+
+    print("\n=== harness Maya 自检 ===")
+    for label, ok, detail in results:
+        print(f"  {'PASS' if ok else 'FAIL'}  {label}" + (f"  <- {detail}" if detail else ""))
+    passed = sum(1 for _, ok, _ in results if ok)
+    print(f"=== {passed} / {len(results)} ===\n")
+    return passed == len(results)
 
 
 # --------------------------------------------------------------------------- #
@@ -343,7 +478,7 @@ def _serve(port: int) -> None:
 
 
 def start_bridge(port: int = 7002) -> None:
-    """在后台线程启动 bridge。"""
+    """在本机后台线程启动 bridge。"""
     _stop.clear()
     threading.Thread(target=_serve, args=(port,), daemon=True).start()
 

@@ -90,18 +90,39 @@ python -m harness.cli demo --auto --steer-at 1 --steer "改成 3 个物体"
 
 循环在 Maya **外面**跑，Maya 里只放一个很薄的 bridge。
 
-### 第 1 步：在 Maya 里启动 bridge
+### 第 1 步：在 Maya 里先做自检（**不要跳过**）
 
 打开 Maya → 底部 Script Editor → 切到 **Python** 标签 → 执行：
 
 ```python
 exec(open(r"C:\code\无限之心复刻\adapters\maya_server.py", encoding="utf-8").read())
+run_selftest()
+```
+
+它不起网络，直接在 Maya 里跑 8 项检查：创建、变换+逆操作、材质读写、父子保持世界位置、
+复制、快照、删除+恢复、撤销块。预期结尾：
+
+```
+=== harness Maya 自检 ===
+  PASS  create
+  ...
+=== 8 / 8 ===
+```
+
+自检结束会把自己建的东西删干净，不会弄脏你的场景。
+**如果这里是 FAIL，先别往下走**——问题在 Maya 侧操作，跟网络无关。
+
+### 第 2 步：启动 bridge
+
+同一个 Script Editor 里再执行：
+
+```python
 start_bridge(7002)
 ```
 
 成功会打印 `[infHeart-harness] bridge listening on 127.0.0.1:7002`。
 
-### 第 2 步：先只做一次连通性检查（别直接跑 demo）
+### 第 3 步：连通性检查（别直接跑 demo）
 
 在**项目根目录**另开一个终端：
 
@@ -110,21 +131,21 @@ python -c "from adapters.maya import MayaHost; print(MayaHost().apply('snapshot'
 ```
 
 能看到 Maya 当前场景里的物体（一个列表）就说明链路通了。
-报 `连不上 Maya bridge` 就先回第 1 步确认端口。
+报 `连不上 Maya bridge` 就先回第 2 步确认端口。
 
-### 第 3 步：跑完整 demo
+### 第 4 步：跑完整 demo
 
 ```powershell
 python -m harness.cli demo --adapter maya --port 7002 --auto
 ```
 
-### 第 4 步：确认 Ctrl+Z 也能退
+### 第 5 步：确认 Ctrl+Z 也能退
 
 在 Maya 里按 Ctrl+Z，应该能一步步退回 demo 建的东西。
 （Agent 自己的撤销栈和 Maya 的 undo 是两层，都在维护。）
 
-> ⚠️ `adapters/maya_server.py` 还没有在真 Maya 上验证过。
-> 建议第一次在**空场景**里跑，确认没破坏你的工程再继续。
+> ⚠️ bridge 还没有在真 Maya 上跑过完整流程。自检过了说明操作逻辑没问题，
+> 网络和主线程调度仍可能有意外。第一次跑请用空场景。
 
 ---
 
