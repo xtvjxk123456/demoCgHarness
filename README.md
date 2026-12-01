@@ -29,11 +29,11 @@ python run_tests.py
 预期看到结尾是：
 
 ```
-Ran 22 tests in 0.0xx s
+Ran 24 tests in 0.0xx s
 
 OK
 
-全部通过：22 / 22
+全部通过：24 / 24
 ```
 
 看到 `全部通过` 就说明环境没问题，可以往下走。**如果这一步不过，后面都不用试。**
@@ -82,6 +82,26 @@ python -m harness.cli demo --auto --mode react
 `--mode react` 会一步一步问模型「下一步做什么」，每步都能看到上一步的真实结果。
 离线规则模型只是按计划顺序走；要看真正的自适应，需要 `--llm openai` 接真实模型。
 插话在 ReAct 模式下会作为反馈传给模型，而不是重排整份计划。
+
+### 6. 打开交互面板
+
+```powershell
+python -m harness.webui
+```
+
+浏览器会打开 `http://127.0.0.1:8765/`。这是零第三方依赖的本地面板，用的是标准库
+`http.server` + 一个内联 HTML 页面，不需要装 PySide6 或 tkinter。
+
+面板里可以：
+
+- 输入目标，选宿主（fake / fake-cm / Maya）和模型（离线规则 / OpenAI 兼容）
+- 选 `plan` 或 `react` 模式，决定要不要自动批准
+- 看计划，逐条批准或驳回
+- 实时看每步结果，执行中随时插话
+- 撤销/重做，清空回收站
+
+Maya 需要先在 Maya GUI 里 `start_bridge(端口)`，面板端口填同一个；OpenAI 需要设置
+`HARNESS_LLM_BASE_URL / HARNESS_LLM_API_KEY / HARNESS_LLM_MODEL`。
 
 ---
 
@@ -154,7 +174,7 @@ python -m harness.cli demo --adapter maya --port 7002 --auto
 在 Maya 里按 Ctrl+Z，应该能一步步退回 demo 建的东西。
 （Agent 自己的撤销栈和 Maya 的 undo 是两层，都在维护。）
 
-> ✅ 已在 Maya 2022 上验证：自检 8/8、bridge + `demo --auto` 8 步、
+> ✅ 已在 Maya 2022 上验证：自检 9/9、bridge + `demo --auto` 8 步、
 > harness 撤销/重做全部通过。`delete` 现在是软删除，物体移进隐藏回收站，
 > 撤销后仍是同一个节点。第一次跑仍建议用空场景，方便观察每一步结果。
 
@@ -174,6 +194,7 @@ harness/           宿主无关的部分（要复用的「思路」都在这）
   loop.py          计划/ReAct → 批准 → 执行 → 观察；失败可修复、可插话
   llm.py           模型接口 + 离线规则模型 + OpenAI 兼容实现（plan / next_action）
   cli.py           命令行演示
+  webui.py         零依赖本地 Web 面板（目标 / 批准 / 插话 / 撤销）
 
 adapters/          换宿主只动这里
   fake.py          内存场景，测试和跨宿主对照用
@@ -184,7 +205,7 @@ skills/            领域知识，可开关
   scene-health-check/SKILL.md
   batch-place/SKILL.md
 
-tests/             22 个测试
+tests/             24 个测试
 run_tests.py       测试入口（绕开 PowerShell 的红字问题）
 ```
 
@@ -218,6 +239,7 @@ harness 不许 import 宿主 SDK、harness 只许用标准库。
 | 计划里有不存在的工具不会崩 | `test_06` / `test_11` |
 | ReAct 能看到结果再决定下一步 | `test_10` |
 | ReAct 有步数上限 | `test_13` |
+| Web 面板会话语义（自动/审批） | `test_webui` |
 | Maya 传输协议不依赖 Maya | `test_maya_transport` |
 | harness 不碰宿主 SDK / 不用第三方库 | `test_boundaries` |
 
@@ -256,6 +278,8 @@ demo 最后两行就是证据：同一份计划，`units_per_meter=1` 时内部�
   撤销会移回原处。回收站里的名字仍被占用，重新创建同名物体会得到 `name1`；
   需要真正清理时用 `demo --purge-trash`（或 Maya 里 `empty_trash()`），清理后对应撤销会失效。
 - 默认 `plan` 模式仍是一次性计划；需要逐工具观察和调整时用 `--mode react`。
+- Web 面板只绑 `127.0.0.1`、单会话、无登录；不要直接暴露到公网。
+- 面板不是自由聊天：交互是「目标 → 计划 → 批准 → 执行 → 插话」，不是多轮对话。
 
 ---
 
@@ -263,5 +287,5 @@ demo 最后两行就是证据：同一份计划，`units_per_meter=1` 时内部�
 
 1. ~~在真 Maya 上跑通 create → undo → snapshot。~~（已在 Maya 2022 上完成）
 2. ~~补逐工具调用：让模型看到每步结果再决定下一步。~~（已加 `--mode react`）
-3. 加 PySide6 面板做瘦客户端，循环仍留在进程外。
+3. ~~加交互面板做瘦客户端。~~（已用零依赖 Web 面板实现；如需原生外观再做 PySide6）
 4. 接第二个宿主（Houdini / Blender / UE），用 `test_04` 验证边界没漏。
