@@ -592,6 +592,36 @@ def start_bridge(port: int = 7002) -> None:
     threading.Thread(target=_serve, args=(server,), daemon=True).start()
 
 
+def bridge_running(port: int = 7002, host: str = _HOST) -> bool:
+    """探测端口是否已有 bridge 在监听（不发送请求）。"""
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    probe.settimeout(0.25)
+    try:
+        probe.connect((host, port))
+        return True
+    except OSError:
+        return False
+    finally:
+        try:
+            probe.close()
+        except OSError:
+            pass
+
+
+def ensure_bridge(port: int = 7002) -> bool:
+    """幂等启动：已在监听就复用，否则重启到指定端口。
+
+    返回 True 表示这次真的启动了新 bridge。
+    """
+    if bridge_running(port):
+        return False
+    global _server
+    if _server is not None:
+        stop_bridge()
+    start_bridge(port)
+    return True
+
+
 def stop_bridge() -> None:
     _stop.set()
     if _server is not None:

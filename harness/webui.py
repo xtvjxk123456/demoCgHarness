@@ -20,6 +20,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from adapters.fake import FakeHost
+from harness.config import load_llm_config, save_llm_config as write_llm_config
 from harness.llm import OpenAICompatLLM, ScriptedLLM
 from harness.loop import AgentLoop
 from harness.model import Plan
@@ -56,6 +57,7 @@ class Session:
         self._approval_gate: threading.Event | None = None
         self._approved: bool | None = None
         self._steer_queue: list[str] = []
+        self._stop_requested = False
 
     # ------------------------------------------------------------ #
     # 给 HTTP 层用的接口
@@ -85,7 +87,6 @@ class Session:
             if self._thread is not None and self._thread.is_alive():
                 return False, "已有任务在运行"
             self._events = []
-            self._seq = 0
             self._status = RUNNING
             self._error = ""
             self._undo_depth = 0
@@ -93,6 +94,7 @@ class Session:
             self._approval_gate = None
             self._approved = None
             self._steer_queue = []
+            self._stop_requested = False
             self._loop = None
             self._adapter = None
 
@@ -126,6 +128,58 @@ class Session:
                 return False, "当前没有在运行"
             self._steer_queue.append(text)
         return True, ""
+
+    def stop(self) -> tuple[bool, str]:
+        """协作式停止：在当前步骤结束后退出；长模型/宿主调用无法中途打断。"""
+        with self._lock:
+            if self._status not in (RUNNING, WAITING):
+                return False, "当前没有在运行"
+            self._stop_requested = True
+            gate = self._approval_gate
+        if gate is not None:
+            with self._lock:
+                self._approved = False
+            gate.set()
+        return True, "已请求停止，将在当前步骤结束后退出"
+
+    def _should_stop(self) -> bool:
+        with self._lock:
+            return self._stop_requested
+
+    def get_llm_config(self) -> dict[str, Any]:
+        conf = load_llm_config()
+        # 面板只展示是否已有 Key，避免把密钥再回传到浏览器/日志里
+        conf["has_key"] = bool(conf.get("api_key"))
+        conf.pop("api_key", None)
+        return conf
+
+    def save_llm_config(self, config: dict[str, Any]) -> tuple[bool, str]:
+        try:
+            path = write_llm_config(config)
+        except OSError as exc:
+            return False, f"保存配置失败: {exc}"
+        return True, f"已保存到 {path.name}"
+
+    def test_llm(self, config: dict[str, Any] | None = None) -> tuple[bool, str, dict[str, Any]]:
+        conf = load_llm_config()
+        if config:
+            for key in ("base_url", "api_key", "model", "timeout"):
+                if key in config and config[key] not in (None, ""):
+                    conf[key] = config[key]
+                elif key in config and key == "api_key" and config[key] == "":
+                    # 面板留空表示沿用已保存的 Key
+                    pass
+        try:
+            llm = OpenAICompatLLM(
+                base_url=str(conf.get("base_url") or ""),
+                api_key=str(conf.get("api_key") or ""),
+                model=str(conf.get("model") or ""),
+                timeout=conf.get("timeout"),
+            )
+            reply = llm.ping()
+        except Exception as exc:
+            return False, f"{type(exc).__name__}: {exc}", {}
+        return True, "", {"model": llm.model, "reply": reply[:120]}
 
     def undo(self) -> tuple[bool, str]:
         with self._lock:
@@ -190,6 +244,7 @@ class Session:
             "host": getattr(adapter, "label", adapter_name),
             "count": len(nodes),
             "names": names[:20],
+            "nodes": nodes[:200],
         }
 
     def snapshot(self, since: int = 0) -> dict[str, Any]:
@@ -199,6 +254,7 @@ class Session:
                 "error": self._error,
                 "undo_depth": self._undo_depth,
                 "trash": self._trash_supported,
+                "seq": self._seq,
                 "events": [e for e in self._events if e["seq"] > since],
             }
 
@@ -267,7 +323,7 @@ class Session:
             skills = load_skills(ROOT / "skills")
             undo = UndoStack(adapter)
             registry = ToolRegistry(adapter, undo, skills)
-            llm = OpenAICompatLLM() if cfg["llm"] == "openai" else ScriptedLLM()
+            llm = OpenAICompatLLM.from_config() if cfg["llm"] == "openai" else ScriptedLLM()
             policy = Policy(mode="auto" if cfg["auto"] else "approve_writes")
             loop = AgentLoop(adapter, llm, registry, undo, policy, skills, self._emit)
 
@@ -286,9 +342,19 @@ class Session:
             )
 
             if cfg["mode"] == "react":
-                result = loop.run_react(cfg["goal"], approve=self._approve, steer=self._steer)
+                result = loop.run_react(
+                    cfg["goal"],
+                    approve=self._approve,
+                    steer=self._steer,
+                    should_stop=self._should_stop,
+                )
             else:
-                result = loop.run(cfg["goal"], approve=self._approve, steer=self._steer)
+                result = loop.run(
+                    cfg["goal"],
+                    approve=self._approve,
+                    steer=self._steer,
+                    should_stop=self._should_stop,
+                )
 
             with self._lock:
                 self._undo_depth = loop.undo.depth
@@ -307,388 +373,7 @@ class Session:
             self._emit("error", {"error": message})
 
 
-HTML = r"""<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Harness 面板</title>
-<style>
-  :root {
-    --bg: #0f1115; --panel: #171a21; --panel2: #1d212a; --line: #2b303c;
-    --text: #e6e8ee; --muted: #8b93a7; --accent: #6ea8fe;
-    --ok: #4ade80; --warn: #fbbf24; --err: #f87171;
-  }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text);
-    font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
-  header { display: flex; align-items: center; gap: 12px; padding: 18px 22px;
-    border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--bg); z-index: 2; }
-  header h1 { font-size: 16px; margin: 0; font-weight: 600; letter-spacing: .02em; }
-  header .spacer { flex: 1; }
-  .badge { padding: 3px 9px; border-radius: 999px; font-size: 12px;
-    border: 1px solid var(--line); color: var(--muted); }
-  .badge.ok { color: var(--ok); border-color: #2f6b46; }
-  .badge.warn { color: var(--warn); border-color: #6b5520; }
-  .badge.err { color: var(--err); border-color: #6b2f2f; }
-  main { max-width: 1100px; margin: 0 auto; padding: 18px 22px 40px;
-    display: flex; flex-direction: column; gap: 14px; }
-  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
-  .card h2 { font-size: 13px; margin: 0 0 12px; color: var(--muted); font-weight: 600;
-    text-transform: uppercase; letter-spacing: .06em; }
-  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
-  label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--muted); }
-  label.wide { flex: 1; min-width: 260px; }
-  textarea, input, select {
-    background: var(--panel2); color: var(--text); border: 1px solid var(--line);
-    border-radius: 7px; padding: 8px 10px; font: inherit; font-size: 13px; outline: none;
-  }
-  textarea { resize: vertical; min-height: 46px; }
-  input:focus, textarea:focus, select:focus { border-color: var(--accent); }
-  button { background: var(--accent); color: #0b1020; border: 0; border-radius: 7px;
-    padding: 8px 14px; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
-  button.secondary { background: var(--panel2); color: var(--text); border: 1px solid var(--line); }
-  button.danger { background: #3a1f24; color: var(--err); border: 1px solid #6b2f2f; }
-  button:disabled { opacity: .45; cursor: not-allowed; }
-  .check { flex-direction: row; align-items: center; gap: 6px; }
-  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-  @media (max-width: 820px) { .grid { grid-template-columns: 1fr; } }
-  .muted { color: var(--muted); font-size: 12px; }
-  #planTitle { font-size: 13px; margin-bottom: 10px; }
-  #steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
-  #steps li { background: var(--panel2); border: 1px solid var(--line); border-radius: 7px;
-    padding: 9px 11px; font-size: 13px; }
-  #steps code { color: var(--accent); background: #0f172a; border-radius: 4px;
-    padding: 1px 5px; font-size: 11px; margin-left: 6px; }
-  #approval { display: none; gap: 8px; margin: 0 0 12px; padding: 10px;
-    border: 1px solid #6b5520; background: #2a2414; border-radius: 8px;
-    align-items: center; flex-wrap: wrap; }
-  #approval span { color: var(--warn); font-size: 12px; flex: 1; min-width: 180px; }
-  #scene { max-height: 180px; overflow: auto; font-size: 12px; display: flex;
-    flex-direction: column; gap: 3px; }
-  #scene .sceneRow { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; }
-  #conn.ok { color: var(--ok); }
-  #conn.err { color: var(--err); }
-  #log { height: 330px; overflow: auto; display: flex; flex-direction: column; gap: 4px;
-    font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 12px; }
-  #log .row { display: block; padding: 2px 0; color: var(--muted); }
-  #log .ok { color: var(--ok); } #log .err { color: var(--err); } #log .warn { color: var(--warn); }
-  .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  #steerText { flex: 1; min-width: 220px; }
-  #error { color: var(--err); font-size: 12px; }
-</style>
-</head>
-<body>
-<header>
-  <h1>无限之心 Harness</h1>
-  <span id="status" class="badge">待命</span>
-  <span class="spacer"></span>
-  <span class="muted">撤销栈 <b id="undoDepth">0</b></span>
-</header>
-<main>
-  <section class="card">
-    <h2>运行</h2>
-    <div class="row">
-      <label class="wide">目标
-        <textarea id="goal">搭一条雨夜小巷：两边是老楼，巷子里放售货机、路灯、垃圾桶</textarea>
-      </label>
-    </div>
-    <div class="row" style="margin-top:10px">
-      <label>宿主
-        <select id="adapter">
-          <option value="fake">fake（米）</option>
-          <option value="fake-cm">fake（厘米）</option>
-          <option value="maya">Maya bridge</option>
-        </select>
-      </label>
-      <label>端口<input id="port" type="number" value="7002" style="width:90px"></label>
-      <label>模型
-        <select id="llm">
-          <option value="scripted">离线规则</option>
-          <option value="openai">OpenAI 兼容</option>
-        </select>
-      </label>
-      <label>模式
-        <select id="mode">
-          <option value="plan">plan</option>
-          <option value="react">react</option>
-        </select>
-      </label>
-      <label class="check"><input id="auto" type="checkbox"> 自动批准</label>
-      <button id="runBtn">生成并执行</button>
-      <button id="checkBtn" class="secondary">测试连接</button>
-    </div>
-    <div id="conn" class="muted" style="margin-top:8px"></div>
-    <div id="hostHint" class="muted" style="margin-top:6px"></div>
-    <div class="muted" style="margin-top:6px">
-      Maya 需先在 Maya GUI 里执行 <code>start_bridge(端口)</code>；OpenAI 需设置
-      <code>HARNESS_LLM_BASE_URL / API_KEY / MODEL</code>。
-    </div>
-  </section>
-
-  <section class="grid">
-    <div class="card" id="planCard">
-      <h2>计划</h2>
-      <div id="planTitle" class="muted">等待计划…</div>
-      <div id="approval">
-        <span>计划已生成，等待你批准</span>
-        <button id="approveBtn">批准执行</button>
-        <button id="rejectBtn" class="secondary">驳回</button>
-      </div>
-      <ul id="steps"></ul>
-    </div>
-    <div class="card">
-      <h2>场景</h2>
-      <div id="scene" class="muted">（还没有场景）</div>
-      <h2 style="margin-top:16px">执行日志</h2>
-      <div id="log"></div>
-      <div id="error"></div>
-    </div>
-  </section>
-
-  <section class="card">
-    <h2>插话与回退</h2>
-    <div class="controls">
-      <input id="steerText" placeholder="执行中可输入插话，例如：改成 3 个物体">
-      <button id="steerBtn" class="secondary" disabled>插话</button>
-      <button id="undoBtn" class="secondary">撤销一步</button>
-      <button id="redoBtn" class="secondary">重做一步</button>
-      <button id="trashBtn" class="danger" disabled>清空回收站</button>
-    </div>
-  </section>
-</main>
-<script>
-  let since = 0;
-  let lastStatus = "";
-  const $ = (s) => document.querySelector(s);
-  const logEl = $("#log");
-
-  function addLog(text, cls) {
-    const row = document.createElement("div");
-    row.className = "row " + (cls || "");
-    row.textContent = text;
-    logEl.appendChild(row);
-    logEl.scrollTop = logEl.scrollHeight;
-  }
-
-  function statusLabel(s) {
-    return {idle:"待命", running:"执行中", awaiting_approval:"等待批准",
-            done:"完成", cancelled:"已取消", error:"出错"}[s] || s;
-  }
-
-  function setStatus(s, err) {
-    const el = $("#status");
-    el.textContent = statusLabel(s);
-    el.className = "badge " + (s === "done" ? "ok" : s === "error" ? "err" :
-                               s === "awaiting_approval" ? "warn" : "");
-    $("#error").textContent = (s === "error" && err) ? err : "";
-    if (s !== lastStatus) {
-      lastStatus = s;
-      const busy = (s === "running" || s === "awaiting_approval");
-      $("#runBtn").disabled = busy;
-      $("#steerBtn").disabled = !busy;
-      $("#approval").style.display = (s === "awaiting_approval") ? "flex" : "none";
-      if (s === "awaiting_approval") {
-        $("#planCard").scrollIntoView({behavior: "smooth", block: "start"});
-      }
-    }
-  }
-
-  function renderPlan(plan) {
-    $("#planTitle").textContent = plan.rationale ? "计划：" + plan.rationale : "计划";
-    const ul = $("#steps");
-    ul.innerHTML = "";
-    (plan.steps || []).forEach((st, i) => {
-      const li = document.createElement("li");
-      const title = document.createElement("b");
-      title.textContent = (i + 1) + ". " + (st.title || st.tool);
-      li.appendChild(title);
-      const code = document.createElement("code");
-      code.textContent = st.tool;
-      li.appendChild(code);
-      if (st.expect) {
-        const note = document.createElement("div");
-        note.className = "muted";
-        note.textContent = st.expect;
-        li.appendChild(note);
-      }
-      ul.appendChild(li);
-    });
-  }
-
-  function renderScene(nodes) {
-    const el = $("#scene");
-    el.innerHTML = "";
-    if (!nodes.length) { el.textContent = "（空场景）"; return; }
-    const head = document.createElement("div");
-    head.className = "muted";
-    head.textContent = nodes.length + " 个物体";
-    el.appendChild(head);
-    nodes.forEach((n) => {
-      const row = document.createElement("div");
-      row.className = "sceneRow";
-      const pos = (n.translate || []).map((v) => Number(v).toFixed(2)).join(", ");
-      row.textContent = n.name + " (" + n.kind + ")" + (pos ? " @(" + pos + ")" : "");
-      el.appendChild(row);
-    });
-  }
-
-  function handleEvent(e) {
-    const p = e.payload || {};
-    if (e.event === "plan") {
-      renderPlan(p);
-      addLog("计划（" + ((p.steps || []).length) + " 步）", "muted");
-    } else if (e.event === "goal") {
-      addLog("目标：" + (p.goal || ""));
-    } else if (e.event === "host") {
-      addLog("宿主：" + (p.label || p.name || "") +
-             (p.units_per_meter ? "（units_per_meter=" + p.units_per_meter + "）" : ""));
-    } else if (e.event === "scene") {
-      renderScene(p.nodes || []);
-    } else if (e.event === "step_start") {
-      addLog("▶ " + ((p.step && p.step.title) || ""), "");
-    } else if (e.event === "step_done") {
-      const r = typeof p.result === "string" ? p.result : JSON.stringify(p.result);
-      addLog("✓ " + r, "ok");
-    } else if (e.event === "step_error") {
-      addLog("✗ " + (p.error || ""), "err");
-    } else if (e.event === "steer") {
-      addLog("↳ 插话：" + ((p.feedback || []).join(" / ")), "warn");
-    } else if (e.event === "cancelled") {
-      addLog("已取消：" + (p.reason || ""), "warn");
-    } else if (e.event === "done") {
-      addLog("完成：" + p.steps + " 步，撤销栈 " + p.undo_depth, "ok");
-    } else if (e.event === "undo") {
-      addLog("回退：" + ((p.labels || []).join(", ")), "warn");
-    } else if (e.event === "redo") {
-      addLog("重做：" + ((p.labels || []).join(", ")), "warn");
-    } else if (e.event === "trash") {
-      addLog("回收站：" + (p.message || "已清空"), "warn");
-    } else if (e.event === "error") {
-      addLog("错误：" + (p.error || ""), "err");
-    } else {
-      addLog(e.event + ": " + JSON.stringify(p), "muted");
-    }
-  }
-
-  async function post(path, body) {
-    try {
-      const r = await fetch(path, {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify(body || {})
-      });
-      const data = await r.json();
-      if (!data.ok) addLog("✗ " + (data.error || "请求失败"), "err");
-      return data;
-    } catch (err) {
-      addLog("✗ 面板连接断开：" + err, "err");
-      return {ok: false};
-    }
-  }
-
-  async function poll() {
-    try {
-      const r = await fetch("/api/state?since=" + since, {cache: "no-store"});
-      const s = await r.json();
-      setStatus(s.status, s.error);
-      $("#undoDepth").textContent = s.undo_depth;
-      $("#trashBtn").disabled = !s.trash ||
-        s.status === "running" || s.status === "awaiting_approval";
-      for (const e of s.events) {
-        since = Math.max(since, e.seq);
-        handleEvent(e);
-      }
-    } catch (err) {
-      setStatus("error", "面板连接断开");
-    }
-  }
-
-  async function startRun() {
-    since = 0;
-    lastStatus = "";
-    $("#log").innerHTML = "";
-    $("#steps").innerHTML = "";
-    $("#planTitle").textContent = "等待计划…";
-    $("#scene").textContent = "（还没有场景）";
-    $("#error").textContent = "";
-    $("#conn").textContent = "";
-    const cfg = {
-      goal: $("#goal").value,
-      adapter: $("#adapter").value,
-      port: Number($("#port").value || 0),
-      llm: $("#llm").value,
-      mode: $("#mode").value,
-      auto: $("#auto").checked
-    };
-    const data = await post("/api/run", cfg);
-    if (data.ok) {
-      lastStatus = "running";
-      $("#runBtn").disabled = true;
-      $("#steerBtn").disabled = false;
-    }
-  }
-
-  async function checkConn() {
-    const cfg = {
-      adapter: $("#adapter").value,
-      port: Number($("#port").value || 0)
-    };
-    const el = $("#conn");
-    el.className = "muted";
-    el.textContent = "正在连接…";
-    const data = await post("/api/check", cfg);
-    if (!data.ok) {
-      el.className = "err";
-      el.textContent = "连接失败：" + (data.error || "未知错误");
-      return;
-    }
-    el.className = "ok";
-    const names = (data.names || []).join(", ");
-    el.textContent = "连接成功：" + data.host + "（" + data.count + " 个物体）" +
-                     (names ? "：" + names : "");
-  }
-
-  function updateHostHint() {
-    const value = $("#adapter").value;
-    $("#hostHint").textContent = value === "maya"
-      ? "Maya 模式：请确认 bridge 是在你正在看的那个 Maya GUI 里启动的，端口要一致。"
-      : "fake 是内存场景，不会修改 Maya；要改 Maya 请选 Maya bridge。";
-  }
-
-  async function approve(ok) {
-    await post("/api/approve", {approved: ok});
-    $("#approval").style.display = "none";
-  }
-
-  async function steer() {
-    const text = $("#steerText").value.trim();
-    if (!text) return;
-    const data = await post("/api/steer", {text: text});
-    if (data.ok) $("#steerText").value = "";
-  }
-
-  async function emptyTrash() {
-    if (!confirm("清空回收站会永久删除，且对应撤销会失效。继续？")) return;
-    await post("/api/empty_trash", {});
-  }
-
-  $("#runBtn").addEventListener("click", startRun);
-  $("#checkBtn").addEventListener("click", checkConn);
-  $("#adapter").addEventListener("change", updateHostHint);
-  $("#approveBtn").addEventListener("click", () => approve(true));
-  $("#rejectBtn").addEventListener("click", () => approve(false));
-  $("#steerBtn").addEventListener("click", steer);
-  $("#undoBtn").addEventListener("click", () => post("/api/undo", {}));
-  $("#redoBtn").addEventListener("click", () => post("/api/redo", {}));
-  $("#trashBtn").addEventListener("click", emptyTrash);
-  setInterval(poll, 400);
-  updateHostHint();
-  poll();
-</script>
-</body>
-</html>
-"""
+HTML = (Path(__file__).with_name("ui.html")).read_text(encoding="utf-8")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -725,6 +410,12 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
+        if path == "/api/health":
+            self._send_json({"ok": True, "service": "harness.webui"})
+            return
+        if path == "/api/config":
+            self._send_json({"ok": True, "config": self.session.get_llm_config()})
+            return
         if path == "/api/state":
             query = parse_qs(urlparse(self.path).query)
             try:
@@ -745,6 +436,17 @@ class Handler(BaseHTTPRequestHandler):
                 ok, message = self.session.approve(bool(body.get("approved")))
             elif path == "/api/steer":
                 ok, message = self.session.steer(str(body.get("text") or ""))
+            elif path == "/api/stop":
+                ok, message = self.session.stop()
+            elif path == "/api/config":
+                ok, message = self.session.save_llm_config(body)
+            elif path == "/api/test_llm":
+                ok, message, info = self.session.test_llm(body)
+                if ok:
+                    self._send_json({"ok": True, **info})
+                else:
+                    self._send_json({"ok": False, "error": message}, 409)
+                return
             elif path == "/api/undo":
                 ok, message = self.session.undo()
             elif path == "/api/redo":

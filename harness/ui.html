@@ -1,0 +1,1317 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>无限之心 · Maya</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ctext y='24' font-size='24' fill='%237aa2ff'%3E%E2%88%9E%3C/text%3E%3C/svg%3E">
+<style>
+  :root {
+    --bg: #0a0e15;
+    --bg2: #0f1520;
+    --panel: #121a27;
+    --panel2: #172233;
+    --line: #223047;
+    --line2: #2d3d58;
+    --text: #e8eef9;
+    --muted: #8fa0b8;
+    --accent: #7aa2ff;
+    --accent2: #a78bfa;
+    --ok: #4ade80;
+    --warn: #fbbf24;
+    --err: #fb7185;
+    --user1: #3b82f6;
+    --user2: #6366f1;
+    --radius: 14px;
+    --mono: ui-monospace, "Cascadia Code", Consolas, monospace;
+    --sans: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    overflow: hidden;
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 13px;
+    background:
+      radial-gradient(1100px 560px at 8% -12%, rgba(122,162,255,.20), transparent 55%),
+      radial-gradient(900px 520px at 102% -4%, rgba(167,139,250,.14), transparent 52%),
+      var(--bg);
+  }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button {
+    cursor: pointer;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 7px 12px;
+    background: var(--panel2);
+    color: var(--text);
+    transition: background .15s ease, border-color .15s ease, transform .1s ease;
+  }
+  button:hover { background: #1c2a3f; border-color: var(--line2); }
+  button:active { transform: translateY(1px); }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  button.primary {
+    background: linear-gradient(135deg, var(--user1), var(--user2));
+    border-color: transparent;
+    color: #fff;
+    font-weight: 600;
+    box-shadow: 0 8px 22px rgba(59,130,246,.24);
+  }
+  button.primary:hover { filter: brightness(1.08); }
+  button.ghost { background: transparent; }
+  button.danger { background: rgba(251,113,133,.10); border-color: rgba(251,113,133,.35); color: var(--err); }
+  button.icon { padding: 4px 7px; border-radius: 8px; color: var(--muted); }
+  .hidden { display: none !important; }
+  .muted { color: var(--muted); }
+  .empty { color: var(--muted); font-size: 12px; padding: 10px 2px; }
+
+  #app { height: 100vh; display: flex; flex-direction: column; min-height: 0; }
+
+  header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--line);
+    background: rgba(10,14,21,.72);
+    backdrop-filter: blur(14px);
+    flex: none;
+  }
+  .brand { display: flex; align-items: center; gap: 9px; min-width: 0; }
+  .logo {
+    width: 30px; height: 30px; border-radius: 10px;
+    display: grid; place-items: center;
+    background: linear-gradient(135deg, rgba(122,162,255,.28), rgba(167,139,250,.24));
+    border: 1px solid rgba(122,162,255,.35);
+    color: #dbe7ff; font-size: 19px; font-weight: 700;
+    box-shadow: inset 0 0 18px rgba(122,162,255,.18);
+  }
+  .brandText { min-width: 0; }
+  .brandTitle { font-weight: 650; letter-spacing: .02em; line-height: 1.1; }
+  .brandSub { color: var(--muted); font-size: 10.5px; margin-top: 2px; white-space: nowrap; }
+  .spacer { flex: 1; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 3px 9px; border-radius: 999px;
+    border: 1px solid var(--line);
+    color: var(--muted); font-size: 11px; white-space: nowrap;
+  }
+  .badge.ok { color: var(--ok); border-color: rgba(74,222,128,.35); background: rgba(74,222,128,.07); }
+  .badge.warn { color: var(--warn); border-color: rgba(251,191,36,.35); background: rgba(251,191,36,.08); }
+  .badge.err { color: var(--err); border-color: rgba(251,113,133,.35); background: rgba(251,113,133,.08); }
+  .badge.run { color: var(--accent); border-color: rgba(122,162,255,.35); background: rgba(122,162,255,.08); }
+  .badge.run::before {
+    content: ""; width: 6px; height: 6px; border-radius: 50%;
+    background: var(--accent); animation: pulse 1.4s ease-in-out infinite;
+  }
+  @keyframes pulse { 0%,100% { opacity: .35; } 50% { opacity: 1; } }
+
+  #connBanner {
+    display: flex; align-items: center; gap: 8px;
+    padding: 6px 14px;
+    background: rgba(251,191,36,.08);
+    border-bottom: 1px solid rgba(251,191,36,.25);
+    color: var(--warn); font-size: 12px;
+    flex: none;
+  }
+  #connBanner button { padding: 3px 8px; font-size: 11px; }
+
+  main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0,1fr) 318px; }
+  @media (max-width: 760px) {
+    main { grid-template-columns: 1fr; grid-template-rows: minmax(0,1fr) 245px; }
+    #sidePane { border-left: 0; border-top: 1px solid var(--line); }
+  }
+  @media (max-width: 760px) and (max-height: 620px) {
+    main { grid-template-rows: minmax(0,1fr) 170px; }
+    .composer { padding: 7px 10px 8px; }
+    #goal { min-height: 30px; max-height: 82px; }
+    .composerRow { margin-top: 5px; }
+    .brandSub { display: none; }
+  }
+  @media (max-height: 460px) {
+    main { grid-template-columns: 1fr; grid-template-rows: minmax(0,1fr); }
+    #sidePane { display: none; }
+  }
+
+  #chatPane { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  #chatScroll { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 14px 14px 4px; scroll-behavior: smooth; }
+  #chat { max-width: 940px; margin: 0 auto; display: flex; flex-direction: column; }
+
+  .msg { display: flex; gap: 8px; margin: 9px 0; animation: fadeIn .18s ease; }
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+  .msg.user { flex-direction: row-reverse; }
+  .avatar {
+    width: 26px; height: 26px; border-radius: 9px; flex: none;
+    display: grid; place-items: center;
+    font-size: 12px; font-weight: 700;
+    background: #1a2740; color: var(--accent);
+    border: 1px solid var(--line);
+  }
+  .msg.user .avatar {
+    background: linear-gradient(135deg, var(--user1), var(--user2));
+    color: #fff; border-color: transparent;
+  }
+  .msg.error .avatar { background: rgba(251,113,133,.15); color: var(--err); border-color: rgba(251,113,133,.3); }
+  .bubble {
+    max-width: 86%;
+    padding: 9px 12px;
+    border-radius: 14px;
+    line-height: 1.58;
+    white-space: pre-wrap;
+    word-break: break-word;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-bottom-left-radius: 4px;
+  }
+  .msg.user .bubble {
+    background: linear-gradient(135deg, var(--user1), var(--user2));
+    color: #fff;
+    border-color: transparent;
+    border-bottom-left-radius: 14px;
+    border-bottom-right-radius: 4px;
+    box-shadow: 0 8px 22px rgba(59,130,246,.18);
+  }
+  .msg.system { justify-content: center; margin: 7px 0; }
+  .msg.system .bubble {
+    background: transparent; border: 0; color: var(--muted);
+    font-size: 11px; padding: 1px 8px; text-align: center;
+  }
+  .msg.error .bubble { background: rgba(251,113,133,.09); border-color: rgba(251,113,133,.3); color: #ffd5dc; }
+  .msg.planMsg { align-items: flex-start; }
+  .msg.planMsg .planCard { flex: 1; min-width: 0; }
+
+  .quick { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 14px 34px; }
+  .chip {
+    padding: 5px 10px; border-radius: 999px;
+    background: rgba(122,162,255,.07);
+    border: 1px solid rgba(122,162,255,.22);
+    color: #c7d7ff; font-size: 11.5px;
+  }
+  .chip:hover { background: rgba(122,162,255,.14); border-color: rgba(122,162,255,.4); }
+
+  .planCard {
+    background:
+      linear-gradient(180deg, rgba(122,162,255,.075), transparent 38%),
+      var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 11px 12px;
+    box-shadow: 0 14px 34px rgba(0,0,0,.18);
+  }
+  .planCard.past { opacity: .62; }
+  .planCard.past .approval { display: none !important; }
+  .planHead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 2px; }
+  .pill {
+    display: inline-flex; align-items: center;
+    padding: 2px 8px; border-radius: 999px;
+    background: rgba(122,162,255,.14);
+    border: 1px solid rgba(122,162,255,.3);
+    color: #cfe0ff; font-size: 10.5px; font-weight: 600;
+  }
+  .planCount { color: var(--muted); font-size: 10.5px; }
+  .rationale { color: var(--muted); font-size: 11.5px; flex: 1 1 100%; margin-top: 3px; }
+
+  .approval {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    margin: 9px 0 4px; padding: 9px 10px;
+    background: rgba(251,191,36,.07);
+    border: 1px solid rgba(251,191,36,.28);
+    border-radius: 10px;
+  }
+  .approval > div:first-child { flex: 1; min-width: 140px; }
+  .approval b { color: var(--warn); font-size: 12px; }
+  .approval .muted { font-size: 10.5px; }
+  .approvalBtns { display: flex; gap: 6px; }
+  .approvalBtns button { padding: 5px 10px; font-size: 11.5px; }
+
+  .steps { list-style: none; margin: 9px 0 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+  .step {
+    display: flex; gap: 8px; align-items: flex-start;
+    padding: 7px 8px; border-radius: 9px;
+    border: 1px solid transparent;
+    background: rgba(255,255,255,.018);
+    transition: background .15s ease, border-color .15s ease;
+  }
+  .step.running {
+    border-color: rgba(122,162,255,.34);
+    background: rgba(122,162,255,.065);
+  }
+  .step.done { opacity: .8; }
+  .step.error {
+    border-color: rgba(251,113,133,.32);
+    background: rgba(251,113,133,.06);
+  }
+  .dot {
+    width: 17px; height: 17px; flex: none;
+    display: grid; place-items: center;
+    border-radius: 50%;
+    font-size: 10px;
+    color: var(--muted);
+    border: 1px solid var(--line2);
+    background: #0e1622;
+    margin-top: 1px;
+  }
+  .step.running .dot { color: var(--accent); border-color: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
+  .step.done .dot { color: var(--ok); border-color: rgba(74,222,128,.45); background: rgba(74,222,128,.08); }
+  .step.error .dot { color: var(--err); border-color: rgba(251,113,133,.45); background: rgba(251,113,133,.08); }
+  .stepBody { min-width: 0; flex: 1; }
+  .stepTitle { font-weight: 600; font-size: 12px; line-height: 1.35; }
+  .stepMeta { color: var(--muted); font-size: 10.5px; margin-top: 2px; line-height: 1.45; }
+  .stepMeta code {
+    color: #9fc0ff; background: rgba(122,162,255,.1);
+    border-radius: 4px; padding: 0 4px; font-family: var(--mono); font-size: 10px;
+  }
+  .stepNote { color: var(--muted); font-size: 10.5px; margin-top: 3px; line-height: 1.4; }
+
+  .composer {
+    flex: none;
+    padding: 9px 14px 11px;
+    border-top: 1px solid var(--line);
+    background: linear-gradient(180deg, rgba(10,14,21,.35), rgba(10,14,21,.92));
+    backdrop-filter: blur(10px);
+  }
+  .composerInner { max-width: 940px; margin: 0 auto; }
+  .composerBox {
+    display: flex; gap: 8px; align-items: flex-end;
+    padding: 7px 7px 7px 11px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--panel);
+    box-shadow: 0 10px 30px rgba(0,0,0,.18);
+  }
+  .composerBox:focus-within { border-color: rgba(122,162,255,.45); box-shadow: 0 0 0 3px rgba(122,162,255,.08); }
+  #goal {
+    flex: 1; min-height: 36px; max-height: 128px; resize: none;
+    background: transparent; border: 0; outline: none;
+    line-height: 1.55; padding: 3px 0;
+  }
+  #goal::placeholder { color: #66758c; }
+  #sendBtn { flex: none; min-width: 62px; }
+  .composerRow { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; margin-top: 7px; }
+  select {
+    background: var(--panel2);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 5px 8px;
+    outline: none;
+    font-size: 11.5px;
+  }
+  select:focus { border-color: var(--accent); }
+  .toggle { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 11.5px; cursor: pointer; }
+  .toggle input { accent-color: var(--accent); }
+  .hint { color: var(--muted); font-size: 10.5px; margin-left: auto; }
+
+  #sidePane {
+    display: flex; flex-direction: column; min-height: 0;
+    border-left: 1px solid var(--line);
+    background: rgba(15,21,32,.56);
+  }
+  .tabs { display: flex; gap: 4px; padding: 8px; border-bottom: 1px solid var(--line); flex: none; }
+  .tab {
+    flex: 1; padding: 6px 8px; font-size: 11.5px;
+    background: transparent; border-color: transparent; color: var(--muted);
+  }
+  .tab.active { background: var(--panel); border-color: var(--line); color: var(--text); }
+  .tabPane { flex: 1; display: none; overflow: auto; padding: 10px; min-height: 0; }
+  .tabPane.active { display: block; }
+
+  .sideRow { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+  .sideRow .toggle { margin-left: auto; }
+  .sceneRow {
+    display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 4px;
+    align-items: center; padding: 6px 7px; border-radius: 8px;
+    border: 1px solid transparent; cursor: pointer;
+  }
+  .sceneRow:hover { background: rgba(255,255,255,.03); border-color: var(--line); }
+  .sceneRow.selected { border-color: rgba(122,162,255,.5); background: rgba(122,162,255,.08); }
+  .sceneName { font-weight: 600; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sceneMeta { color: var(--muted); font-size: 10px; margin-top: 1px; }
+  .sceneRow .icon { opacity: .55; }
+  .sceneRow:hover .icon { opacity: 1; }
+  .log {
+    margin: 0; white-space: pre-wrap; word-break: break-word;
+    font-family: var(--mono); font-size: 10.5px; line-height: 1.55;
+    color: var(--muted);
+  }
+  .sideFooter {
+    flex: none; display: flex; flex-wrap: wrap; gap: 6px;
+    padding: 9px; border-top: 1px solid var(--line);
+  }
+  .sideFooter button { padding: 5px 8px; font-size: 11px; }
+
+  .modal {
+    position: fixed; inset: 0; z-index: 50;
+    display: flex; align-items: center; justify-content: center;
+    padding: 18px;
+    background: rgba(2,6,12,.6);
+    backdrop-filter: blur(5px);
+  }
+  .sheet {
+    width: min(560px, 100%); max-height: calc(100vh - 36px); overflow: auto;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 17px;
+    box-shadow: 0 30px 80px rgba(0,0,0,.45);
+  }
+  .sheetHead { display: flex; align-items: flex-start; gap: 8px; }
+  .sheetHead h2 { margin: 0; font-size: 15px; font-weight: 650; }
+  .sheetHead .muted { font-size: 11px; margin-top: 2px; }
+  .sheetHead button { margin-left: auto; }
+  .divider { height: 1px; background: var(--line); margin: 15px 0; }
+  .field { display: flex; flex-direction: column; gap: 4px; margin-top: 9px; }
+  .field label { color: var(--muted); font-size: 10.5px; }
+  .field input {
+    background: var(--panel2);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 7px 9px;
+    outline: none;
+    font-size: 12px;
+  }
+  .field input:focus { border-color: var(--accent); }
+  .fieldRow { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+  @media (max-width: 480px) { .fieldRow { grid-template-columns: 1fr; } }
+  .sheetActions { display: flex; gap: 7px; justify-content: flex-end; flex-wrap: wrap; margin-top: 14px; }
+  .statusLine { font-size: 11px; color: var(--muted); margin-top: 7px; line-height: 1.45; }
+  .statusLine.ok { color: var(--ok); }
+  .statusLine.err { color: var(--err); }
+
+  #toast {
+    position: fixed; right: 14px; bottom: 14px; z-index: 60;
+    max-width: min(360px, calc(100vw - 28px));
+    padding: 8px 12px; border-radius: 10px;
+    background: var(--panel2); border: 1px solid var(--line);
+    color: var(--text); font-size: 11.5px;
+    opacity: 0; transform: translateY(8px);
+    transition: opacity .18s ease, transform .18s ease;
+    pointer-events: none;
+  }
+  #toast.show { opacity: 1; transform: none; }
+  #toast.err { border-color: rgba(251,113,133,.4); color: #ffd5dc; }
+
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: #253247; border-radius: 8px; }
+  ::-webkit-scrollbar-thumb:hover { background: #33445f; }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <div class="brand">
+      <div class="logo">∞</div>
+      <div class="brandText">
+        <div class="brandTitle">无限之心</div>
+        <div class="brandSub">Maya Agent Workbench</div>
+      </div>
+    </div>
+    <div class="spacer"></div>
+    <span id="hostBadge" class="badge">Maya</span>
+    <span id="statusBadge" class="badge">待命</span>
+    <span id="undoBadge" class="badge">撤销 0</span>
+    <button id="settingsBtn" class="icon" title="设置">⚙</button>
+  </header>
+
+  <div id="connBanner" class="hidden">
+    <span>后端未连接，正在重试…</span>
+    <button id="retryBtn" class="ghost">重试</button>
+  </div>
+
+  <main>
+    <section id="chatPane">
+      <div id="chatScroll">
+        <div id="chat"></div>
+      </div>
+
+      <div class="composer">
+        <div class="composerInner">
+          <div class="composerBox">
+            <textarea id="goal" rows="2" placeholder="说目标，例如：搭一条雨夜小巷，两边老楼，巷子里放售货机、路灯、垃圾桶"></textarea>
+            <button id="sendBtn" class="primary">发送</button>
+          </div>
+          <div class="composerRow">
+            <div id="adapterWrap">
+              <select id="adapter" title="宿主">
+                <option value="fake">fake（内存）</option>
+                <option value="maya">Maya bridge</option>
+              </select>
+            </div>
+            <select id="model" title="模型">
+              <option value="openai">DeepSeek / OpenAI 兼容</option>
+              <option value="scripted">离线规则（演示）</option>
+            </select>
+            <select id="mode" title="执行模式">
+              <option value="plan">规划后执行</option>
+              <option value="react">逐步 ReAct</option>
+            </select>
+            <label class="toggle"><input id="auto" type="checkbox"> 自动批准计划</label>
+            <button id="stopBtn" class="ghost" disabled>停止</button>
+            <span id="hint" class="hint">Enter 发送 · Shift+Enter 换行</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <aside id="sidePane">
+      <div class="tabs">
+        <button class="tab active" data-tab="scene">场景</button>
+        <button class="tab" data-tab="log">日志</button>
+      </div>
+      <div id="tab-scene" class="tabPane active">
+        <div class="sideRow">
+          <button id="refreshScene" class="ghost">刷新</button>
+          <label class="toggle"><input id="autoSelect" type="checkbox" checked> 自动选中</label>
+        </div>
+        <div id="scene"><div class="empty">（空场景）</div></div>
+      </div>
+      <div id="tab-log" class="tabPane">
+        <pre id="log" class="log"></pre>
+      </div>
+      <div class="sideFooter">
+        <button id="undoBtn" class="ghost">撤销一步</button>
+        <button id="redoBtn" class="ghost">重做一步</button>
+        <button id="trashBtn" class="danger" disabled>清空回收站</button>
+      </div>
+    </aside>
+  </main>
+</div>
+
+<div id="settingsModal" class="modal hidden">
+  <div class="sheet">
+    <div class="sheetHead">
+      <div>
+        <h2>设置</h2>
+        <div class="muted">模型走 OpenAI 兼容接口；Key 只保存在本机。</div>
+      </div>
+      <button id="closeSettings" class="icon">✕</button>
+    </div>
+    <div class="divider"></div>
+    <h3 style="margin:0;font-size:12.5px">模型</h3>
+    <div class="field">
+      <label>Base URL</label>
+      <input id="baseUrl" placeholder="https://api.deepseek.com/v1">
+    </div>
+    <div class="fieldRow">
+      <div class="field">
+        <label>模型名</label>
+        <input id="modelName" placeholder="deepseek-chat">
+      </div>
+      <div class="field">
+        <label>超时（秒）</label>
+        <input id="timeout" type="number" min="5" step="5" value="120">
+      </div>
+    </div>
+    <div class="field">
+      <label>API Key</label>
+      <input id="apiKey" type="password" placeholder="sk-...">
+    </div>
+    <div class="sheetActions">
+      <button id="testModel" class="ghost">测试模型</button>
+      <button id="saveSettings" class="primary">保存</button>
+    </div>
+    <div id="modelStatus" class="statusLine"></div>
+
+    <div class="divider"></div>
+    <h3 style="margin:0;font-size:12.5px">Maya 连接</h3>
+    <div class="field">
+      <label>bridge 端口</label>
+      <input id="mayaPort" type="number" min="1" max="65535" value="7002">
+    </div>
+    <div class="sheetActions">
+      <button id="checkConn" class="ghost">测试连接</button>
+    </div>
+    <div id="connStatus" class="statusLine"></div>
+    <div class="muted" style="font-size:10.5px;margin-top:9px;line-height:1.5">
+      浏览器模式需要你在 Maya GUI 里先执行 <code>start_bridge(7002)</code>；
+      Maya 内的面板会自动启动 bridge 和本地后端。
+    </div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script>
+(function () {
+  "use strict";
+
+  var params = new URLSearchParams(location.search);
+  var embedded = params.get("embedded") === "maya";
+  var STATUS_TEXT = {
+    idle: "待命", running: "执行中", awaiting_approval: "等待批准",
+    done: "完成", cancelled: "已取消", error: "出错"
+  };
+
+  var state = {
+    since: 0,
+    status: "idle",
+    busy: false,
+    connected: true,
+    plan: null,
+    planMsg: null,
+    planCard: null,
+    stepEls: [],
+    scene: [],
+    adapter: embedded ? "maya" : "fake",
+    port: Number(params.get("port") || 7002) || 7002,
+    goalEcho: "",
+    pendingSelect: "",
+    autoScroll: true,
+    hasKey: false,
+    polling: false,
+    lastError: "",
+    trash: false
+  };
+
+  function $(sel, root) { return (root || document).querySelector(sel); }
+  function $$(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
+  function esc(value) {
+    return String(value == null ? "" : value).replace(/[&<>"']/g, function (ch) {
+      return {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch];
+    });
+  }
+  function fmtPos(pos) {
+    if (!Array.isArray(pos)) return "";
+    return pos.map(function (v) { return Number(v).toFixed(2); }).join(", ");
+  }
+  function currentAdapter() {
+    return embedded ? "maya" : (($("#adapter") && $("#adapter").value) || "fake");
+  }
+  function nearBottom() {
+    var el = $("#chatScroll");
+    return el.scrollHeight - el.scrollTop - el.clientHeight < 90;
+  }
+  function scrollBottom(force) {
+    var el = $("#chatScroll");
+    if (force || state.autoScroll) el.scrollTop = el.scrollHeight;
+  }
+  function toast(text, isError) {
+    var el = $("#toast");
+    el.textContent = text;
+    el.className = "toast show" + (isError ? " err" : "");
+    clearTimeout(toast._timer);
+    toast._timer = setTimeout(function () { el.className = "toast"; }, 2600);
+  }
+  function logLine(text) {
+    var el = $("#log");
+    var stamp = new Date().toLocaleTimeString();
+    el.textContent += "[" + stamp + "] " + text + "\n";
+    if (el.textContent.length > 24000) el.textContent = el.textContent.slice(-18000);
+    el.scrollTop = el.scrollHeight;
+  }
+  function setStatusLine(sel, text, cls) {
+    var el = $(sel);
+    el.textContent = text || "";
+    el.className = "statusLine" + (cls ? " " + cls : "");
+  }
+
+  async function api(path, options) {
+    var opts = Object.assign({}, options || {});
+    opts.headers = Object.assign({"Content-Type": "application/json"}, opts.headers || {});
+    if (opts.body && typeof opts.body !== "string") opts.body = JSON.stringify(opts.body);
+    var res = await fetch(path, opts);
+    var data = {};
+    try { data = await res.json(); } catch (e) { data = {}; }
+    if (!res.ok && data.ok !== false) data = {ok: false, error: "HTTP " + res.status};
+    return data;
+  }
+  function post(path, body) {
+    return api(path, {method: "POST", body: body || {}});
+  }
+
+  function addMessage(role, text, extraClass) {
+    var msg = document.createElement("div");
+    msg.className = "msg " + role + (extraClass ? " " + extraClass : "");
+    if (role !== "system") {
+      var avatar = document.createElement("div");
+      avatar.className = "avatar";
+      avatar.textContent = role === "user" ? "你" : role === "agent" ? "∞" : "!";
+      msg.appendChild(avatar);
+    }
+    var bubble = document.createElement("div");
+    bubble.className = "bubble";
+    bubble.textContent = text == null ? "" : String(text);
+    msg.appendChild(bubble);
+    $("#chat").appendChild(msg);
+    scrollBottom(false);
+    return msg;
+  }
+
+  // 给 Maya 停靠壳用：启动失败/连接问题可以直接写进对话
+  window.panelNotice = function (text) {
+    if (text) addMessage("system", String(text));
+  };
+
+  function addWelcome() {
+    addMessage("agent", "我是无限之心 Maya 工作台。说目标，我会先给计划；你批准后才写 Maya。");
+    var quick = document.createElement("div");
+    quick.className = "quick";
+    ["搭一条雨夜小巷", "创建一个立方体", "做一个三件套的展台"].forEach(function (text) {
+      var btn = document.createElement("button");
+      btn.className = "chip";
+      btn.textContent = text;
+      btn.onclick = function () {
+        $("#goal").value = text;
+        $("#goal").focus();
+      };
+      quick.appendChild(btn);
+    });
+    $("#chat").appendChild(quick);
+  }
+
+  function updateApproval() {
+    if (!state.planCard) return;
+    var approval = state.planCard.querySelector(".approval");
+    if (approval) approval.classList.toggle("hidden", state.status !== "awaiting_approval");
+  }
+
+  function retirePlanCard() {
+    if (state.planCard) {
+      state.planCard.classList.add("past");
+      var approval = state.planCard.querySelector(".approval");
+      if (approval) approval.classList.add("hidden");
+    }
+    state.plan = null;
+    state.planMsg = null;
+    state.planCard = null;
+    state.stepEls = [];
+  }
+
+  function renderPlan(plan) {
+    if (!state.planMsg) {
+      state.planMsg = document.createElement("div");
+      state.planMsg.className = "msg agent planMsg";
+      var avatar = document.createElement("div");
+      avatar.className = "avatar";
+      avatar.textContent = "∞";
+      var card = document.createElement("div");
+      card.className = "planCard";
+      state.planMsg.appendChild(avatar);
+      state.planMsg.appendChild(card);
+      $("#chat").appendChild(state.planMsg);
+      state.planCard = card;
+    } else {
+      addMessage("system", "计划已更新");
+    }
+
+    var card = state.planCard;
+    card.classList.remove("past");
+    card.innerHTML = "";
+
+    var head = document.createElement("div");
+    head.className = "planHead";
+    var pill = document.createElement("span");
+    pill.className = "pill";
+    pill.textContent = "计划";
+    var count = document.createElement("span");
+    count.className = "planCount";
+    count.textContent = (plan.steps || []).length + " 步";
+    head.appendChild(pill);
+    head.appendChild(count);
+    card.appendChild(head);
+
+    if (plan.rationale) {
+      var rationale = document.createElement("div");
+      rationale.className = "rationale";
+      rationale.textContent = plan.rationale;
+      card.appendChild(rationale);
+    }
+
+    var approval = document.createElement("div");
+    approval.className = "approval hidden";
+    approval.innerHTML =
+      '<div><b>计划已生成</b><div class="muted">批准后才会写 Maya</div></div>' +
+      '<div class="approvalBtns"><button class="primary" data-approve="1">批准执行</button>' +
+      '<button class="ghost" data-reject="1">驳回</button></div>';
+    card.appendChild(approval);
+
+    var ol = document.createElement("ol");
+    ol.className = "steps";
+    state.stepEls = [];
+    (plan.steps || []).forEach(function (step, index) {
+      var li = document.createElement("li");
+      li.className = "step pending";
+      var dot = document.createElement("span");
+      dot.className = "dot";
+      dot.textContent = "○";
+      var body = document.createElement("div");
+      body.className = "stepBody";
+      var title = document.createElement("div");
+      title.className = "stepTitle";
+      title.textContent = (index + 1) + ". " + (step.title || step.tool || "步骤");
+      var meta = document.createElement("div");
+      meta.className = "stepMeta";
+      meta.innerHTML = "<code>" + esc(step.tool) + "</code>" +
+        (step.expect ? " · " + esc(step.expect) : "");
+      body.appendChild(title);
+      body.appendChild(meta);
+      li.appendChild(dot);
+      li.appendChild(body);
+      ol.appendChild(li);
+      state.stepEls.push(li);
+    });
+    card.appendChild(ol);
+    state.plan = plan;
+
+    var approveBtn = card.querySelector("[data-approve]");
+    var rejectBtn = card.querySelector("[data-reject]");
+    if (approveBtn) approveBtn.onclick = function () { approve(true); };
+    if (rejectBtn) rejectBtn.onclick = function () { approve(false); };
+
+    updateApproval();
+    scrollBottom(true);
+  }
+
+  function setStep(index, status, note) {
+    var el = state.stepEls[index];
+    if (!el) return;
+    el.classList.remove("pending", "running", "done", "error");
+    el.classList.add(status);
+    var dot = el.querySelector(".dot");
+    if (dot) dot.textContent = status === "done" ? "✓" : status === "error" ? "✕" : status === "running" ? "▶" : "○";
+    if (note) {
+      var body = el.querySelector(".stepBody");
+      var noteEl = el.querySelector(".stepNote");
+      if (!noteEl) {
+        noteEl = document.createElement("div");
+        noteEl.className = "stepNote";
+        body.appendChild(noteEl);
+      }
+      noteEl.textContent = String(note);
+    }
+  }
+
+  function setStatus(status, error) {
+    if (!status) return;
+    state.status = status;
+    var badge = $("#statusBadge");
+    badge.textContent = STATUS_TEXT[status] || status;
+    badge.className = "badge " +
+      (status === "done" ? "ok" :
+       status === "error" ? "err" :
+       status === "awaiting_approval" ? "warn" :
+       status === "running" ? "run" : "");
+    state.busy = status === "running" || status === "awaiting_approval";
+    $("#sendBtn").textContent = state.busy ? "插话" : "发送";
+    $("#stopBtn").disabled = !state.busy;
+    $("#trashBtn").disabled = state.busy || !state.trash;
+    $("#hint").textContent = status === "awaiting_approval"
+      ? "计划等待批准"
+      : state.busy
+        ? "执行中；发送会作为插话"
+        : "Enter 发送 · Shift+Enter 换行";
+    updateApproval();
+    if (status === "awaiting_approval" && state.planCard) {
+      state.planCard.scrollIntoView({behavior: "smooth", block: "center"});
+    }
+    if (status === "error" && error && error !== state.lastError) {
+      state.lastError = error;
+      addMessage("error", error);
+    }
+  }
+
+  function handleEvent(event) {
+    var p = event.payload || {};
+    switch (event.event) {
+      case "goal": {
+        if (p.goal && p.goal === state.goalEcho) {
+          state.goalEcho = "";
+        } else if (p.goal) {
+          addMessage("user", p.goal);
+        }
+        break;
+      }
+      case "host": {
+        var raw = p.label || p.name || "宿主";
+        var label = raw;
+        if (String(raw).indexOf("maya:") === 0) {
+          label = "Maya " + (String(raw).split(":").pop() || "");
+        } else if (String(raw).indexOf("fake") === 0) {
+          label = "fake";
+        }
+        $("#hostBadge").textContent = label;
+        $("#hostBadge").title = raw;
+        if (String(raw).indexOf("fake") >= 0) {
+          addMessage("system", "当前是 fake 内存宿主，不会修改 Maya。");
+        }
+        break;
+      }
+      case "plan": {
+        renderPlan(p);
+        break;
+      }
+      case "step_start": {
+        setStep(p.index, "running");
+        logLine("▶ " + ((p.step && (p.step.title || p.step.tool)) || "步骤"));
+        break;
+      }
+      case "step_done": {
+        setStep(p.index, "done", p.result ? String(p.result) : "");
+        logLine("✓ " + (p.result || "完成"));
+        autoSelectForStep(p.index);
+        break;
+      }
+      case "step_error": {
+        setStep(p.index, "error", p.error || "失败");
+        addMessage("error", p.error || "步骤失败");
+        logLine("✕ " + (p.error || "失败"));
+        break;
+      }
+      case "done": {
+        addMessage("agent", "完成：" + (p.steps || 0) + " 步。撤销栈 " +
+          (p.undo_depth || 0) + "，可以用「撤销一步」回退。");
+        logLine("done");
+        break;
+      }
+      case "cancelled": {
+        addMessage("system", p.reason || "已取消");
+        logLine("cancelled: " + (p.reason || ""));
+        break;
+      }
+      case "error": {
+        if (p.error && p.error !== state.lastError) {
+          state.lastError = p.error;
+          addMessage("error", p.error);
+        }
+        logLine("error: " + (p.error || ""));
+        break;
+      }
+      case "steer": {
+        addMessage("system", "插话：" + ((p.feedback || []).join("；") || ""));
+        logLine("steer: " + (p.feedback || []).join("；"));
+        break;
+      }
+      case "scene": {
+        state.scene = p.nodes || [];
+        renderScene();
+        maybeSelectPending();
+        break;
+      }
+      case "undo": {
+        addMessage("system", "已撤销：" + ((p.labels || []).join("，") || "一步"));
+        logLine("undo");
+        break;
+      }
+      case "redo": {
+        addMessage("system", "已重做：" + ((p.labels || []).join("，") || "一步"));
+        logLine("redo");
+        break;
+      }
+      case "trash": {
+        addMessage("system", p.message || "回收站已清空");
+        logLine("trash");
+        break;
+      }
+    }
+  }
+
+  function handleState(data) {
+    if (data && data.ok === false) {
+      onDisconnected(data.error);
+      return;
+    }
+    if (!state.connected) {
+      state.connected = true;
+      $("#connBanner").classList.add("hidden");
+      addMessage("system", "后端已重新连接");
+    }
+    if (typeof data.seq === "number" && data.seq < state.since) {
+      state.since = 0;
+    }
+    var events = data.events || [];
+    events.forEach(handleEvent);
+    state.since = Math.max(state.since, data.seq || 0);
+    if (typeof data.undo_depth === "number") {
+      $("#undoBadge").textContent = "撤销 " + data.undo_depth;
+    }
+    if (typeof data.trash === "boolean") {
+      state.trash = data.trash;
+      $("#trashBtn").disabled = state.busy || !state.trash;
+    }
+    setStatus(data.status, data.error);
+  }
+
+  async function poll() {
+    if (state.polling) return;
+    state.polling = true;
+    try {
+      var data = await api("/api/state?since=" + state.since);
+      if (data && data.ok === false) {
+        onDisconnected(data.error);
+      } else {
+        handleState(data);
+      }
+    } catch (err) {
+      onDisconnected(String(err));
+    } finally {
+      state.polling = false;
+    }
+  }
+
+  function onDisconnected(reason) {
+    if (state.connected) {
+      state.connected = false;
+      $("#connBanner").classList.remove("hidden");
+      addMessage("system", "后端连接断开，正在重试…");
+    }
+    var text = $("#connBanner span");
+    if (text) text.textContent = "后端未连接：" + (reason || "正在重试");
+  }
+
+  function autoSelectForStep(index) {
+    if (!$("#autoSelect").checked) return;
+    if (!state.plan || !state.plan.steps || !state.plan.steps[index]) return;
+    var args = state.plan.steps[index].args || {};
+    var name = args.name || (typeof args.id === "string" ? args.id : "");
+    if (!name) return;
+    state.pendingSelect = name;
+    setTimeout(maybeSelectPending, 60);
+  }
+
+  function maybeSelectPending() {
+    if (!state.pendingSelect) return;
+    var name = state.pendingSelect;
+    var exists = state.scene.some(function (node) { return node.name === name; });
+    if (!exists) return;
+    state.pendingSelect = "";
+    highlightScene(name);
+    if (window.maya && typeof window.maya.selectNode === "function") {
+      window.maya.selectNode(name);
+    }
+  }
+
+  function highlightScene(name) {
+    $$(".sceneRow").forEach(function (row) {
+      row.classList.toggle("selected", row.dataset.name === name);
+    });
+  }
+
+  function renderScene() {
+    var host = $("#scene");
+    host.innerHTML = "";
+    if (!state.scene.length) {
+      host.innerHTML = '<div class="empty">（空场景）</div>';
+      return;
+    }
+    var head = document.createElement("div");
+    head.className = "muted";
+    head.style.fontSize = "10.5px";
+    head.style.marginBottom = "5px";
+    head.textContent = state.scene.length + " 个物体";
+    host.appendChild(head);
+    state.scene.forEach(function (node) {
+      var row = document.createElement("div");
+      row.className = "sceneRow";
+      row.dataset.name = node.name;
+      var left = document.createElement("div");
+      var name = document.createElement("div");
+      name.className = "sceneName";
+      name.textContent = node.name;
+      var meta = document.createElement("div");
+      meta.className = "sceneMeta";
+      meta.textContent = (node.kind || "?") +
+        (node.translate ? " @(" + fmtPos(node.translate) + ")" : "");
+      left.appendChild(name);
+      left.appendChild(meta);
+      var frame = document.createElement("button");
+      frame.className = "icon";
+      frame.textContent = "⌖";
+      frame.title = "在 Maya 中定位";
+      frame.onclick = function (event) {
+        event.stopPropagation();
+        if (window.maya && typeof window.maya.frameNode === "function") {
+          window.maya.frameNode(node.name);
+        } else {
+          toast("浏览器模式不能操作 Maya 视口", true);
+        }
+      };
+      row.appendChild(left);
+      row.appendChild(frame);
+      row.onclick = function () {
+        highlightScene(node.name);
+        if (window.maya && typeof window.maya.selectNode === "function") {
+          window.maya.selectNode(node.name);
+        } else {
+          toast("浏览器模式不能选中 Maya 物体", true);
+        }
+      };
+      host.appendChild(row);
+    });
+  }
+
+  async function refreshScene() {
+    var data = await post("/api/check", {adapter: currentAdapter(), port: state.port});
+    if (!data.ok) {
+      toast("连接失败：" + (data.error || "未知错误"), true);
+      return;
+    }
+    state.scene = data.nodes || [];
+    renderScene();
+    if (data.host) $("#hostBadge").textContent = data.host;
+    toast("已连接：" + (data.host || "") + "（" + (data.count || 0) + " 个物体）");
+  }
+
+  async function send() {
+    var text = $("#goal").value.trim();
+    if (!text) return;
+    if (!state.connected) {
+      toast("后端未连接", true);
+      return;
+    }
+    if (state.busy) {
+      var steer = await post("/api/steer", {text: text});
+      if (steer.ok) {
+        $("#goal").value = "";
+        toast("已插话");
+      } else {
+        toast(steer.error || "插话失败", true);
+      }
+      return;
+    }
+    var config = {
+      goal: text,
+      adapter: currentAdapter(),
+      port: state.port,
+      llm: $("#model").value,
+      mode: $("#mode").value,
+      auto: $("#auto").checked
+    };
+    state.lastError = "";
+    retirePlanCard();
+    state.goalEcho = text;
+    var data = await post("/api/run", config);
+    if (!data.ok) {
+      state.goalEcho = "";
+      addMessage("error", data.error || "启动失败");
+      return;
+    }
+    addMessage("user", text);
+    $("#goal").value = "";
+    setStatus("running");
+    poll();
+  }
+
+  async function approve(ok) {
+    var data = await post("/api/approve", {approved: !!ok});
+    if (!data.ok) {
+      toast(data.error || "操作失败", true);
+      return;
+    }
+    if (state.planCard) {
+      var approval = state.planCard.querySelector(".approval");
+      if (approval) approval.classList.add("hidden");
+    }
+    setStatus(ok ? "running" : "cancelled");
+  }
+
+  async function stop() {
+    var data = await post("/api/stop", {});
+    toast(data.ok ? "已请求停止，将在当前步骤结束后退出" : (data.error || "停止失败"), !data.ok);
+  }
+
+  async function undo() {
+    var data = await post("/api/undo", {});
+    toast(data.ok ? "已撤销一步" : (data.error || "撤销失败"), !data.ok);
+  }
+  async function redo() {
+    var data = await post("/api/redo", {});
+    toast(data.ok ? "已重做一步" : (data.error || "重做失败"), !data.ok);
+  }
+  async function emptyTrash() {
+    if (!confirm("清空回收站会永久删除，且对应撤销会失效。继续？")) return;
+    var data = await post("/api/empty_trash", {});
+    toast(data.ok ? "回收站已清空" : (data.error || "清空失败"), !data.ok);
+  }
+
+  function callMaya(method) {
+    var args = Array.prototype.slice.call(arguments, 1);
+    return new Promise(function (resolve) {
+      if (!window.maya || typeof window.maya[method] !== "function") {
+        resolve(null);
+        return;
+      }
+      window.maya[method].apply(window.maya, args.concat([resolve]));
+    });
+  }
+
+  async function openSettings() {
+    $("#settingsModal").classList.remove("hidden");
+    setStatusLine("#modelStatus", "", "");
+    setStatusLine("#connStatus", "", "");
+    $("#mayaPort").value = state.port;
+    try {
+      var data = await api("/api/config");
+      if (data.ok) {
+        var config = data.config || {};
+        $("#baseUrl").value = config.base_url || "https://api.deepseek.com/v1";
+        $("#modelName").value = config.model || "deepseek-chat";
+        $("#apiKey").value = "";
+        $("#apiKey").placeholder = config.has_key ? "已保存（留空不修改）" : "sk-...";
+        $("#timeout").value = config.timeout || 120;
+        state.hasKey = !!config.has_key;
+      }
+    } catch (err) {
+      setStatusLine("#modelStatus", "读取配置失败：" + err, "err");
+    }
+  }
+  function closeSettings() {
+    $("#settingsModal").classList.add("hidden");
+  }
+
+  async function saveSettings() {
+    var config = {
+      base_url: $("#baseUrl").value.trim(),
+      model: $("#modelName").value.trim(),
+      api_key: $("#apiKey").value.trim(),
+      timeout: Number($("#timeout").value || 120)
+    };
+    var data = await post("/api/config", config);
+    if (!data.ok) {
+      setStatusLine("#modelStatus", data.error || "保存失败", "err");
+      return;
+    }
+    state.hasKey = state.hasKey || !!config.api_key;
+    setStatusLine("#modelStatus", data.message || "已保存", "ok");
+    var newPort = Number($("#mayaPort").value || state.port);
+    if (newPort !== state.port) {
+      state.port = newPort;
+      var error = await callMaya("restartBridge", newPort);
+      if (error) {
+        setStatusLine("#connStatus", "Maya bridge：" + error, "err");
+      } else if (window.maya) {
+        setStatusLine("#connStatus", "Maya bridge 已切到 " + newPort, "ok");
+      }
+    }
+    $("#hostBadge").textContent = currentAdapter() === "maya" ? "Maya " + state.port : "fake";
+  }
+
+  async function testModel() {
+    var config = {
+      base_url: $("#baseUrl").value.trim(),
+      model: $("#modelName").value.trim(),
+      api_key: $("#apiKey").value.trim(),
+      timeout: Number($("#timeout").value || 120)
+    };
+    setStatusLine("#modelStatus", "测试中…", "");
+    var data = await post("/api/test_llm", config);
+    if (data.ok) {
+      setStatusLine("#modelStatus", "连接成功：" + (data.model || "") + " → " + (data.reply || ""), "ok");
+    } else {
+      setStatusLine("#modelStatus", data.error || "连接失败", "err");
+    }
+  }
+
+  async function checkConn() {
+    var port = Number($("#mayaPort").value || 7002);
+    setStatusLine("#connStatus", "连接中…", "");
+    var data = await post("/api/check", {adapter: "maya", port: port});
+    if (!data.ok) {
+      setStatusLine("#connStatus", data.error || "连接失败", "err");
+      return;
+    }
+    state.port = port;
+    state.scene = data.nodes || [];
+    renderScene();
+    $("#hostBadge").textContent = data.host || ("Maya " + port);
+    setStatusLine("#connStatus", "连接成功：" + (data.host || "") + "（" + (data.count || 0) + " 个物体）", "ok");
+  }
+
+  async function loadConfigHint() {
+    try {
+      var data = await api("/api/config");
+      if (data.ok && data.config) {
+        state.hasKey = !!data.config.has_key;
+        if (!state.hasKey) {
+          addMessage("system", "还没有配置模型 API Key。点右上角 ⚙ 填写后即可使用真实 LLM。");
+        }
+      }
+    } catch (err) {
+      // 后端可能还没起，轮询会继续重试
+    }
+  }
+
+  function bind() {
+    $("#sendBtn").onclick = send;
+    $("#stopBtn").onclick = stop;
+    $("#undoBtn").onclick = undo;
+    $("#redoBtn").onclick = redo;
+    $("#trashBtn").onclick = emptyTrash;
+    $("#settingsBtn").onclick = openSettings;
+    $("#closeSettings").onclick = closeSettings;
+    $("#saveSettings").onclick = saveSettings;
+    $("#testModel").onclick = testModel;
+    $("#checkConn").onclick = checkConn;
+    $("#refreshScene").onclick = refreshScene;
+    $("#retryBtn").onclick = poll;
+
+    $("#goal").addEventListener("keydown", function (event) {
+      if (event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        send();
+      }
+    });
+    $("#chatScroll").addEventListener("scroll", function () {
+      state.autoScroll = nearBottom();
+    });
+    $$(".tab").forEach(function (tab) {
+      tab.onclick = function () {
+        $$(".tab").forEach(function (t) { t.classList.remove("active"); });
+        tab.classList.add("active");
+        $$(".tabPane").forEach(function (pane) { pane.classList.remove("active"); });
+        var pane = $("#tab-" + tab.dataset.tab);
+        if (pane) pane.classList.add("active");
+      };
+    });
+    if (!embedded) {
+      $("#adapter").value = state.adapter;
+      $("#adapter").onchange = function () {
+        state.adapter = $("#adapter").value;
+        $("#hostBadge").textContent = state.adapter === "maya" ? "Maya " + state.port : "fake";
+      };
+    }
+    $("#settingsModal").addEventListener("click", function (event) {
+      if (event.target === $("#settingsModal")) closeSettings();
+    });
+    document.addEventListener("keydown", function (event) {
+      if (event.key === "Escape") closeSettings();
+    });
+  }
+
+  window.initMayaBridge = function () {
+    if (window.__mayaBridgeReady) return;
+    if (!window.QWebChannel || !window.qt || !window.qt.webChannelTransport) return;
+    window.__mayaBridgeReady = true;
+    new QWebChannel(window.qt.webChannelTransport, function (channel) {
+      window.maya = channel.objects.maya;
+      document.body.classList.add("has-maya");
+      toast("Maya 面板已连接");
+      logLine("QWebChannel connected");
+    });
+  };
+
+  function init() {
+    if (embedded) {
+      $("#adapterWrap").classList.add("hidden");
+      state.adapter = "maya";
+      $("#hostBadge").textContent = "Maya " + state.port;
+    }
+    addWelcome();
+    bind();
+    loadConfigHint();
+    poll();
+    setInterval(poll, 350);
+    if (embedded) {
+      setTimeout(refreshScene, 450);
+    }
+    if (window.QWebChannel && window.qt && window.qt.webChannelTransport) {
+      window.initMayaBridge();
+    }
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>

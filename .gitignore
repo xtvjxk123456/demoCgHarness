@@ -5,3 +5,4 @@ __pycache__/
 *.log
 
 .playwright-mcp
+harness.local.json

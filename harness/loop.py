@@ -83,6 +83,7 @@ class AgentLoop:
         approve: Approve | None = None,
         confirm: Confirm | None = None,
         steer: Steer | None = None,
+        should_stop: Callable[[], bool] | None = None,
     ) -> RunResult:
         self.emit("goal", {"goal": goal})
         plan = self.llm.plan(
@@ -104,6 +105,11 @@ class AgentLoop:
         executed = 0
 
         while index < len(steps):
+            if should_stop and should_stop():
+                self.emit("cancelled", {"reason": "用户停止"})
+                return RunResult(
+                    plan=plan, steps=results, cancelled=True, stopped_reason="user_stop"
+                )
             if executed >= self.policy.max_steps:
                 return RunResult(plan=plan, steps=results, stopped_reason="max_steps")
 
@@ -173,6 +179,7 @@ class AgentLoop:
         approve: Approve | None = None,
         confirm: Confirm | None = None,
         steer: Steer | None = None,
+        should_stop: Callable[[], bool] | None = None,
     ) -> RunResult:
         """逐工具 ReAct：每一步都带着历史结果问模型「下一步做什么」。
 
@@ -198,6 +205,11 @@ class AgentLoop:
         stopped_reason = ""
 
         while True:
+            if should_stop and should_stop():
+                self.emit("cancelled", {"reason": "用户停止"})
+                return RunResult(
+                    plan=plan, steps=results, cancelled=True, stopped_reason="user_stop"
+                )
             if executed >= self.policy.max_steps:
                 stopped_reason = "max_steps"
                 break

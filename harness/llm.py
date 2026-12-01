@@ -13,6 +13,7 @@ import urllib.error
 import urllib.request
 from typing import Any, Protocol
 
+from .config import load_llm_config
 from .model import Observation, Plan, Step
 from .ops import ToolSpec
 
@@ -176,20 +177,51 @@ _REACT_PROMPT = """你是一个 3D 场景 Agent 的执行器。
 class OpenAICompatLLM:
     """OpenAI 兼容的 Chat Completions（/chat/completions）。
 
-    配置全部走环境变量，不写死地址：
-        HARNESS_LLM_BASE_URL  例如 https://api.example.com/v1
+    配置优先级：显式参数 > 环境变量 > harness.local.json。
+    环境变量：
+        HARNESS_LLM_BASE_URL  例如 https://api.deepseek.com/v1
         HARNESS_LLM_API_KEY
         HARNESS_LLM_MODEL
+        HARNESS_LLM_TIMEOUT
     """
 
-    def __init__(self, base_url: str | None = None, api_key: str | None = None, model: str | None = None) -> None:
+    def __init__(
+        self,
+        base_url: str | None = None,
+        api_key: str | None = None,
+        model: str | None = None,
+        timeout: float | None = None,
+    ) -> None:
         self.base_url = (base_url or os.environ.get("HARNESS_LLM_BASE_URL", "")).rstrip("/")
         self.api_key = api_key or os.environ.get("HARNESS_LLM_API_KEY", "")
         self.model = model or os.environ.get("HARNESS_LLM_MODEL", "")
-        if not (self.base_url and self.api_key and self.model):
+        try:
+            self.timeout = float(timeout or os.environ.get("HARNESS_LLM_TIMEOUT") or 120)
+        except (TypeError, ValueError):
+            self.timeout = 120.0
+        if not (self.base_url and self.model):
             raise RuntimeError(
-                "启用真实模型需要设置 HARNESS_LLM_BASE_URL / HARNESS_LLM_API_KEY / HARNESS_LLM_MODEL"
+                "真实模型还没配置：请在面板的「设置 → 模型」里填写 Base URL、模型名和 API Key，"
+                "或设置 HARNESS_LLM_BASE_URL / HARNESS_LLM_API_KEY / HARNESS_LLM_MODEL。"
             )
+
+    @classmethod
+    def from_config(cls, path: str | None = None) -> "OpenAICompatLLM":
+        conf = load_llm_config(path)
+        return cls(
+            base_url=str(conf.get("base_url") or ""),
+            api_key=str(conf.get("api_key") or ""),
+            model=str(conf.get("model") or ""),
+            timeout=conf.get("timeout"),
+        )
+
+    def ping(self) -> str:
+        """发一条最小请求，确认地址、Key、模型名可用。"""
+        content, _ = self._request(
+            [{"role": "user", "content": "只回复 OK"}],
+            max_tokens=8,
+        )
+        return content.strip() or "（模型返回空内容）"
 
     def plan(self, *, goal: str, tools: list[ToolSpec], skills: list[dict[str, str]], scene: str) -> Plan:
         tool_doc = "\n".join(f"- {t.name}: {t.summary} 参数={json.dumps(t.schema, ensure_ascii=False)}" for t in tools)
@@ -199,7 +231,14 @@ class OpenAICompatLLM:
             f"当前场景：\n{scene or '（空场景）'}\n\n用户目标：{goal}"
         )
         data = self._chat(_PLAN_PROMPT, user)
-        return _parse_plan(data, goal)
+        try:
+            return _parse_plan(data, goal)
+        except Exception as exc:
+            data = self._chat(
+                _PLAN_PROMPT,
+                user + f"\n\n上一次计划无效：{exc}\n请修正后只输出合法 JSON。",
+            )
+            return _parse_plan(data, goal)
 
     def replan(self, *, plan: Plan, remaining: list[Step], feedback: str, scene: str) -> Plan:
         user = (
@@ -209,7 +248,14 @@ class OpenAICompatLLM:
             "只输出剩下的步骤，格式同计划。"
         )
         data = self._chat(_PLAN_PROMPT, user)
-        return _parse_plan(data, plan.goal)
+        try:
+            return _parse_plan(data, plan.goal)
+        except Exception as exc:
+            data = self._chat(
+                _PLAN_PROMPT,
+                user + f"\n\n上一次计划无效：{exc}\n请修正后只输出合法 JSON。",
+            )
+            return _parse_plan(data, plan.goal)
 
     def repair(self, *, plan: Plan, step: Step, error: str, scene: str) -> Plan:
         user = (
@@ -218,7 +264,14 @@ class OpenAICompatLLM:
             f"当前场景：{scene}\n给出修正后的剩余步骤；无法修正就返回空 steps。"
         )
         data = self._chat(_PLAN_PROMPT, user)
-        return _parse_plan(data, plan.goal)
+        try:
+            return _parse_plan(data, plan.goal)
+        except Exception as exc:
+            data = self._chat(
+                _PLAN_PROMPT,
+                user + f"\n\n上一次计划无效：{exc}\n请修正后只输出合法 JSON。",
+            )
+            return _parse_plan(data, plan.goal)
 
     def next_action(
         self,
@@ -243,33 +296,80 @@ class OpenAICompatLLM:
         data = self._chat(_REACT_PROMPT, user)
         if data.get("done") or not data.get("tool"):
             return None
-        return Step.from_dict(data)
+        try:
+            return Step.from_dict(data)
+        except Exception as exc:
+            data = self._chat(
+                _REACT_PROMPT,
+                user + f"\n\n上一次动作无效：{exc}\n请修正后只输出一个合法 JSON 动作。",
+            )
+            if data.get("done") or not data.get("tool"):
+                return None
+            return Step.from_dict(data)
 
     def _chat(self, system: str, user: str) -> dict[str, Any]:
-        payload = {
+        messages = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ]
+        last_content = ""
+        last_error: Exception | None = None
+        for _ in range(2):
+            last_content, _ = self._request(messages)
+            try:
+                return json.loads(_strip_fence(last_content))
+            except json.JSONDecodeError as exc:
+                last_error = exc
+                messages.append({"role": "assistant", "content": last_content})
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": "上一次输出不是合法 JSON。请只输出一个 JSON 对象，不要 Markdown 代码块、不要解释。",
+                    }
+                )
+        raise RuntimeError(
+            f"模型没有返回合法 JSON: {last_error}; 原始输出: {last_content[:300]}"
+        )
+
+    def _request(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        max_tokens: int | None = None,
+        temperature: float = 0,
+    ) -> tuple[str, str]:
+        payload: dict[str, Any] = {
             "model": self.model,
-            "temperature": 0,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
+            "temperature": temperature,
+            "messages": messages,
         }
+        if max_tokens is not None:
+            payload["max_tokens"] = max_tokens
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
         request = urllib.request.Request(
             f"{self.base_url}/chat/completions",
             data=json.dumps(payload).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self.api_key}",
-            },
+            headers=headers,
             method="POST",
         )
         try:
-            with urllib.request.urlopen(request, timeout=120) as response:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 body = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            raise RuntimeError(f"模型接口返回 {exc.code}: {exc.read().decode('utf-8', 'ignore')[:500]}") from exc
-        content = body["choices"][0]["message"]["content"]
-        return json.loads(_strip_fence(content))
+            detail = exc.read().decode("utf-8", "ignore")[:500]
+            raise RuntimeError(f"模型接口返回 {exc.code}: {detail}") from exc
+        except urllib.error.URLError as exc:
+            raise RuntimeError(f"连不上模型接口 {self.base_url}: {exc}") from exc
+        try:
+            message = body["choices"][0]["message"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise RuntimeError(f"模型接口返回格式不完整: {str(body)[:300]}") from exc
+        return (
+            str(message.get("content") or ""),
+            str(message.get("reasoning_content") or ""),
+        )
 
 
 def _strip_fence(text: str) -> str:

@@ -103,6 +103,13 @@ class AcceptanceTest(unittest.TestCase):
         self.assertTrue(state["fired"])
         self.assertEqual(len(adapter.apply("snapshot", {"kind": "mesh"})[0]), 3)
 
+    def test_03b_stop_before_first_step_writes_nothing(self) -> None:
+        adapter, _, _, loop = build()
+        result = loop.run("立方体", approve=lambda plan: True, should_stop=lambda: True)
+        self.assertTrue(result.cancelled)
+        self.assertEqual(result.stopped_reason, "user_stop")
+        self.assertEqual(adapter.apply("snapshot", {})[0], [])
+
     def test_04_adapter_swap_is_the_only_change(self) -> None:
         plan = fixed_plan(3)
 
