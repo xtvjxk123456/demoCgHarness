@@ -443,10 +443,6 @@
               <option value="openai">DeepSeek / OpenAI 兼容</option>
               <option value="scripted">离线规则（演示）</option>
             </select>
-            <select id="mode" title="执行模式">
-              <option value="plan">规划后执行</option>
-              <option value="react">逐步 ReAct</option>
-            </select>
             <label class="toggle"><input id="auto" type="checkbox"> 自动批准计划</label>
             <button id="stopBtn" class="ghost" disabled>停止</button>
             <span id="hint" class="hint">Enter 发送 · Shift+Enter 换行</span>
@@ -1075,7 +1071,8 @@
       adapter: currentAdapter(),
       port: state.port,
       llm: $("#model").value,
-      mode: $("#mode").value,
+      // 工作台不暴露技术开关：默认“计划批准后逐步观察执行”
+      mode: "react",
       auto: $("#auto").checked
     };
     state.lastError = "";

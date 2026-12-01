@@ -29,11 +29,11 @@ python run_tests.py
 预期看到结尾是：
 
 ```
-Ran 25 tests in 0.0xx s
+Ran 31 tests in 0.0xx s
 
 OK
 
-全部通过：25 / 25
+全部通过：31 / 31
 ```
 
 看到 `全部通过` 就说明环境没问题，可以往下走。**如果这一步不过，后面都不用试。**
@@ -83,28 +83,71 @@ python -m harness.cli demo --auto --mode react
 离线规则模型只是按计划顺序走；要看真正的自适应，需要 `--llm openai` 接真实模型。
 插话在 ReAct 模式下会作为反馈传给模型，而不是重排整份计划。
 
-### 6. 打开交互面板
+### 6. 打开 Maya 原生工作台（推荐）
+
+在 Maya 的 Script Editor（Python 标签）里执行一次：
+
+```python
+import sys
+sys.path.insert(0, r"D:\Code\demoCgHarness")
+from adapters.maya_web_panel import show
+show()
+```
+
+会得到一个可停靠的「无限之心 · Maya」面板。它做三件事：
+
+1. 在 Maya 主线程启动 bridge（默认 `7002`）
+2. 用外部 Python 3.10 启动本地后端（默认 `8765`）
+3. 用 QtWebEngine 载入聊天式工作台，并通过 QWebChannel 提供「选中/定位」能力
+
+**harness 循环、LLM、撤销栈全部在 Maya 进程外面跑**，Maya 只负责停靠、bridge 和主线程执行。
+这样既避开 Maya 的线程限制，也不用把核心代码降到 Maya 2022 的 Python 3.7。
+
+想用 `Alt+\`` 打开，再执行：
+
+```python
+from adapters.maya_web_panel import install_hotkey
+install_hotkey()
+```
+
+如果面板提示找不到 Python 3.10，设置环境变量 `HARNESS_PYTHON` 指向
+`python.exe`，或把 Python 3.10 加入 PATH。
+
+#### 接真实模型
+
+打开右上角 **⚙ → 模型**：
+
+- Base URL：`https://api.deepseek.com/v1`
+- 模型名：`deepseek-chat`
+- API Key：你的 DeepSeek Key
+
+点「测试模型」确认后保存。Key 写在项目根目录的 `harness.local.json`，
+该文件已被 `.gitignore` 排除；也可以用 `HARNESS_LLM_*` 环境变量覆盖。
+不填 Key 时仍可用「离线规则（演示）」跑通流程，但计划是关键词固定的。
+
+#### 浏览器版（备用）
 
 ```powershell
 python -m harness.webui
 ```
 
-浏览器会打开 `http://127.0.0.1:8765/`。这是零第三方依赖的本地面板，用的是标准库
-`http.server` + 一个内联 HTML 页面，不需要装 PySide6 或 tkinter。
+浏览器打开 `http://127.0.0.1:8765/`。页面和 Maya 内是同一套 `harness/ui.html`，
+适合改 UI 或没有 Maya 时调试。浏览器模式连 Maya 需要你先在 Maya 里执行
+`start_bridge(7002)`；Maya 内的面板会自动做这一步。
 
-面板里可以：
+工作台目前包含：
 
-- 输入目标，选宿主（fake / fake-cm / Maya）和模型（离线规则 / OpenAI 兼容）
-- 选 `plan` 或 `react` 模式，决定要不要自动批准
-- 点「测试连接」确认连到哪个 Maya、当前场景有几个物体
-- 看计划，逐条批准或驳回
-- 实时看每步结果，执行中随时插话
-- 右侧「场景」列表会跟着每步刷新，确认物体真的进了宿主
-- 撤销/重做，清空回收站
+- 聊天式目标输入，Agent 回计划卡
+- 计划逐条批准/驳回，执行中可插话、可停止
+- 每步状态、结果和场景列表；点场景物体可在 Maya 中选中，⌖ 可定位
+- 撤销/重做、清空回收站
+- 模型设置与连接测试
 
-默认宿主是 `fake`（内存场景），**不会修改 Maya**。要改 Maya，必须选 `Maya bridge`，
-并在**你正在看的那个 Maya GUI** 里先执行 `start_bridge(端口)`，端口要一致。
-如果「场景」列表有物体但 Maya 视图没变化，通常是连到了另一个 Maya 进程，或者相机没框选到新物体。
+工作台默认是**计划批准后逐步观察执行**，不把 `plan / react` 暴露成技术开关；
+CLI 里仍保留 `--mode`，只用于开发和对比实验。
+
+默认宿主仍是 `fake`（内存场景），**不会修改 Maya**。要改 Maya，选 `Maya bridge`，
+并确认 bridge 在你正在看的那个 Maya 里。Maya 内的面板会自动把宿主固定为 Maya。
 
 ---
 
@@ -117,6 +160,8 @@ python -m harness.webui
 | `No module named harness` | 不在项目根目录 | `cd C:\code\无限之心复刻` 再跑 |
 | `No module named maya` | 在普通 Python 里跑了 `maya_server.py` | 它只能在 Maya 内部执行，见下一节 |
 | Maya 场景没变化 | 用了 fake / 计划没批准 / bridge 不在当前 Maya | 面板点「测试连接」；选 Maya bridge 并批准执行 |
+| 面板提示找不到 Python 3.10 | 外部后端需要系统 Python 3.10+ | 设置 `HARNESS_PYTHON` 指向 `python.exe` |
+| Maya 面板空白/一直加载 | 后端启动失败或 8765 被占用 | 看项目根目录 `.harness_backend.log` |
 
 ---
 
@@ -200,19 +245,22 @@ harness/           宿主无关的部分（要复用的「思路」都在这）
   skills.py        渐进式加载的 SKILL.md
   loop.py          计划/ReAct → 批准 → 执行 → 观察；失败可修复、可插话
   llm.py           模型接口 + 离线规则模型 + OpenAI 兼容实现（plan / next_action）
+  config.py        本地模型配置（harness.local.json，已 gitignore）
   cli.py           命令行演示
-  webui.py         零依赖本地 Web 面板（目标 / 批准 / 插话 / 撤销）
+  webui.py         本地 Web 后端 + 会话 API
+  ui.html          聊天式工作台前端（无构建步骤）
 
 adapters/          换宿主只动这里
   fake.py          内存场景，测试和跨宿主对照用
   maya.py          Maya 客户端（只负责传输）
   maya_server.py   Maya 内部 bridge（主线程执行 + undo chunk）
+  maya_web_panel.py Maya 原生停靠壳（QtWebEngine + QWebChannel）
 
 skills/            领域知识，可开关
   scene-health-check/SKILL.md
   batch-place/SKILL.md
 
-tests/             25 个测试
+tests/             31 个测试
 run_tests.py       测试入口（绕开 PowerShell 的红字问题）
 ```
 
@@ -246,6 +294,8 @@ harness 不许 import 宿主 SDK、harness 只许用标准库。
 | 计划里有不存在的工具不会崩 | `test_06` / `test_11` |
 | ReAct 能看到结果再决定下一步 | `test_10` |
 | ReAct 有步数上限 | `test_13` |
+| 停止后不再执行剩余步骤 | `test_03b` |
+| 模型配置读写、环境变量覆盖 | `test_config` |
 | Web 面板会话语义（自动/审批/连接检查） | `test_webui` |
 | Maya 传输协议不依赖 Maya | `test_maya_transport` |
 | harness 不碰宿主 SDK / 不用第三方库 | `test_boundaries` |
@@ -268,8 +318,8 @@ demo 最后两行就是证据：同一份计划，`units_per_meter=1` 时内部�
 所以换宿主后撤销行为一致。
 
 **先计划、再批准、后执行。**
-默认 `plan` 模式不给模型自由循环，是为了让人能审、能拦、能插话。
-需要逐工具观察时显式开 `--mode react`，计划仍然先批准，模型只在目标内调整下一步。
+CLI 默认 `plan` 模式不给模型自由循环，是为了让人能审、能拦、能插话。
+工作台默认「计划批准后逐步观察执行」；`--mode react` 仍保留给开发和对比实验。
 
 **框架推迟引入。**
 现在是裸 Python，为的是先验证动作空间和撤销语义。
@@ -284,9 +334,10 @@ demo 最后两行就是证据：同一份计划，`units_per_meter=1` 时内部�
 - Maya 的 `delete` 是软删除：物体移进隐藏组 `__harness_trash__`，不释放内存和文件体积；
   撤销会移回原处。回收站里的名字仍被占用，重新创建同名物体会得到 `name1`；
   需要真正清理时用 `demo --purge-trash`（或 Maya 里 `empty_trash()`），清理后对应撤销会失效。
-- 默认 `plan` 模式仍是一次性计划；需要逐工具观察和调整时用 `--mode react`。
-- Web 面板只绑 `127.0.0.1`、单会话、无登录；不要直接暴露到公网。
-- 面板不是自由聊天：交互是「目标 → 计划 → 批准 → 执行 → 插话」，不是多轮对话。
+- 默认 `plan` 模式仍是一次性计划；工作台默认用 `react`（计划批准后逐步观察），
+  CLI 的 `--mode` 只用于开发和对比实验。
+- 工作台只绑 `127.0.0.1`、单会话、无登录；不要直接暴露到公网。
+- 工作台不是自由聊天：交互是「目标 → 计划 → 批准 → 执行 → 插话」，不是多轮对话。
 
 ---
 
@@ -294,5 +345,6 @@ demo 最后两行就是证据：同一份计划，`units_per_meter=1` 时内部�
 
 1. ~~在真 Maya 上跑通 create → undo → snapshot。~~（已在 Maya 2022 上完成）
 2. ~~补逐工具调用：让模型看到每步结果再决定下一步。~~（已加 `--mode react`）
-3. ~~加交互面板做瘦客户端。~~（已用零依赖 Web 面板实现；如需原生外观再做 PySide6）
-4. 接第二个宿主（Houdini / Blender / UE），用 `test_04` 验证边界没漏。
+3. ~~加交互面板做瘦客户端。~~（已做 Maya QtWebEngine 停靠工作台 + 浏览器备用）
+4. 接真实 LLM（DeepSeek / OpenAI 兼容），把计划质量拉起来。
+5. 接第二个宿主（Houdini / Blender / UE），用 `test_04` 验证边界没漏。
