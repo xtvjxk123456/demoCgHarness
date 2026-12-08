@@ -29,11 +29,11 @@ python run_tests.py
 预期看到结尾是：
 
 ```
-Ran 31 tests in 0.0xx s
+Ran 36 tests in 0.0xx s
 
 OK
 
-全部通过：31 / 31
+全部通过：36 / 36
 ```
 
 看到 `全部通过` 就说明环境没问题，可以往下走。**如果这一步不过，后面都不用试。**
@@ -260,13 +260,44 @@ skills/            领域知识，可开关
   scene-health-check/SKILL.md
   batch-place/SKILL.md
 
-tests/             31 个测试
+tests/             36 个测试
 run_tests.py       测试入口（绕开 PowerShell 的红字问题）
 ```
 
 ---
 
-## 五、改代码之前先看这个
+## 五、如何换一个新宿主
+
+接一个新宿主 = 在 `adapters/` 加一个类，实现 `harness/adapter.py:23` 的 `HostAdapter` 协议。
+harness 的语义层不认宿主，只认 `apply(op, args)` 这个边界；要额外动的是「选哪个 adapter」（见下）。
+
+**adapters/ 里要提供什么**（照 `adapters/fake.py` 写语义，跨进程可参考 `adapters/maya.py` + `maya_server.py`）：
+
+- `name`、`units_per_meter`、`apply(op, args) -> (结果, 逆操作)`、`supports() -> set[str]`。
+- 每个操作对应一个 `_op_<name>`：进程内直接分派（`adapters/fake.py:35`），或转发给宿主进程（`adapters/maya.py:32` → `maya_server.py:308`）；宿主单位不许出现在参数或返回值里。
+- 单位在边界统一为**米/度**，`units_per_meter` 是米→宿主单位的系数（Maya=100），
+  换算只在 adapter 内部做（`harness/adapter.py:39` 的 `to_host_vec` / `to_meters_vec`）。
+- `mutating=True` 的写操作**必须**返回逆操作 `{"op": ..., "args": {...}}`，`inspect` / `snapshot` 返回 `None`；
+  漏返回不报错，只会让撤销栈静默漏记（`harness/registry.py:66`）。
+- `id` 必须同时接受 id 和唯一名称（`adapters/fake.py:56`）；`supports()` 只列真做得到的操作，
+  `harness/registry.py:25` 会据此裁掉工具——做不到的不要伪造。
+- 8 个语义操作：create / delete / transform / material / parent / duplicate / inspect / snapshot；
+  逆操作 `restore` 是内部操作，不在 `harness/ops.py` 的工具清单里。
+- 宿主侧写操作包一个 undo chunk（Maya：`adapters/maya_server.py:333`），让 Ctrl+Z 也能一步退掉。
+- 回收站不是协议的一部分：`empty_trash()` 是可选扩展，`harness/webui.py:333` 用 `hasattr` 探测。
+
+**怎么被 CLI / 后端选中**：`python -m harness.cli demo --adapter <name>`，名字走硬编码白名单而不是注册机制：
+候选在 `harness/cli.py:147` 的 `choices`，构造在 `harness/cli.py:28` 的 `make_adapter`；
+Web 后端在 `harness/webui.py:79`、`229`、`311`，`harness/cli.py:173`、`176` 还按名字决定跑不跑撤销/换宿主演示。
+新增宿主时这几处都要补。
+
+**为什么其余 harness/ 代码不用动**：工具清单、批准闸门、执行循环、逆操作栈都只依赖 `apply` 和 `supports`，
+`harness/loop.py:68` 唯一的宿主调用是 `snapshot`；`test_04` 用同一份计划在 `units_per_meter=1` 和 `100`
+上各跑一遍，断言对外坐标一致、内部各按宿主单位存；`tests/test_boundaries.py` 守住「不 import 宿主 SDK / 只用标准库」。
+
+---
+
+## 六、改代码之前先看这个
 
 **新增一个原子操作**要改 4 个地方，顺序不能乱：
 
@@ -281,7 +312,7 @@ harness 不许 import 宿主 SDK、harness 只许用标准库。
 
 ---
 
-## 六、验收标准与对应测试
+## 七、验收标准与对应测试
 
 | 标准 | 测试 |
 |---|---|
@@ -302,7 +333,7 @@ harness 不许 import 宿主 SDK、harness 只许用标准库。
 
 ---
 
-## 七、为什么这么设计
+## 八、为什么这么设计
 
 **动作空间是语义化的，不是 API 的镜像。**
 只有 8 个操作，`id` 字段同时接受 id 和唯一名称——因为模型按名字思考，
@@ -327,7 +358,7 @@ CLI 默认 `plan` 模式不给模型自由循环，是为了让人能审、能�
 
 ---
 
-## 八、已知限制（不是 bug）
+## 九、已知限制（不是 bug）
 
 - 插话只影响**剩余步骤**；已经建好的东西要改，得显式删除。
   在 `plan` 模式下会重排剩余计划；在 `react` 模式下会作为反馈传给模型的下一步。
@@ -341,7 +372,7 @@ CLI 默认 `plan` 模式不给模型自由循环，是为了让人能审、能�
 
 ---
 
-## 九、下一步
+## 十、下一步
 
 1. ~~在真 Maya 上跑通 create → undo → snapshot。~~（已在 Maya 2022 上完成）
 2. ~~补逐工具调用：让模型看到每步结果再决定下一步。~~（已加 `--mode react`）
