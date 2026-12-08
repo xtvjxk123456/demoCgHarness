@@ -3,6 +3,9 @@ __pycache__/
 .venv/
 .env
 *.log
+temp/
+
+
 
 .playwright-mcp
 harness.local.json
